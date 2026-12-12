@@ -63,7 +63,8 @@ export function startPlaylist(session: Session, playlist: Playlist, entryId?: st
   const rest = shuffled ? shuffle(order.filter(entry => entry !== current)) : order.slice(index + 1)
   return {
     ...session, playlistId: playlist.id, current: current ?? rest.shift() ?? null,
-    history: [], upcoming: rest, position: 0, shuffle: shuffled, cleared: false,
+    history: session.current ? [...session.history, session.current].slice(-2000) : session.history,
+    upcoming: rest, position: 0, shuffle: shuffled, cleared: false,
   }
 }
 
@@ -91,10 +92,7 @@ export function selectQueue(session: Session, id: string): Session {
 export function jumpNext(session: Session, playlist?: Playlist, regenerate = true): Session {
   if (session.upcoming.length) return selectQueue(session, session.upcoming[0].id)
   if (regenerate && !session.cleared && session.repeat === 'all' && playlist?.tracks.length) {
-    const round = startPlaylist(session, playlist)
-    return {
-      ...round, history: session.current ? [...session.history, session.current].slice(-2000) : session.history,
-    }
+    return startPlaylist(session, playlist)
   }
   return session
 }
@@ -151,6 +149,7 @@ export function parseSource(value: string) {
     return id && /^[\w-]{11}$/.test(id) ? { source: 'youtube' as const, type: 'track' as const, id } : null
   }
   if (['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com', 'on.soundcloud.com', 'snd.sc'].includes(host)) {
+    if (['m.soundcloud.com', 'www.soundcloud.com'].includes(host)) url.hostname = 'soundcloud.com'
     return { source: 'soundcloud' as const, type: 'resolve' as const, url: url.href }
   }
   return null
@@ -174,16 +173,17 @@ export function normalizeState(raw: unknown): MusicState {
   const readEntry = (rawEntry: unknown): QueueEntry | null => {
     const entry = object(rawEntry)
     const song = object(entry.song)
-    const url = str(song.url, 2048)
-    const source = parseSource(url)
+    const parsedUrl = str(song.url, 2048)
+    const source = parseSource(parsedUrl)
     if (!source || song.source !== source.source || !entry.id) return null
     if (source.source === 'youtube' && (source.type !== 'track' || source.id !== song.id)) return null
     const id = str(song.id, 2048)
     if (!id) return null
-    const origin = str(song.origin, 2048)
+    const origin = parseSource(str(song.origin, 2048))
+    const url = source.source === 'soundcloud' ? source.url : parsedUrl
     return {
       id: str(entry.id, 100),
-      song: { source: source.source, id, url, origin: parseSource(origin)?.source === 'soundcloud' ? origin : undefined },
+      song: { source: source.source, id, url, origin: origin?.source === 'soundcloud' ? origin.url : undefined },
       playlistEntryId: str(entry.playlistEntryId, 100) || undefined,
       manual: entry.manual === true || undefined,
       recommendation: entry.recommendation === true || undefined,

@@ -24,7 +24,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-Vitest testuje logikę kolejki i wykonuje migrację w PostgreSQL (PGlite), w tym izolację danych dwóch kont i odrzucanie starszego zapisu. Playwright sprawdza responsywny interfejs oraz przepływ z 114 utworami przy podstawionym widżecie SoundCloud. Możesz wskazać lokalną instalację Chromium przez `MIXSTREAM_CHROMIUM`.
+Vitest testuje logikę kolejki i wykonuje migrację w PostgreSQL (PGlite), w tym izolację danych dwóch kont i odrzucanie starszego zapisu. Playwright sprawdza responsywny interfejs, przepływ z 114 utworami, przechodzenie między źródłami oraz przywrócenie zapisu w drugim kontekście przeglądarki. Testy podstawiają odtwarzacze i odpowiedzi usług. Możesz wskazać lokalną instalację Chromium przez `MIXSTREAM_CHROMIUM`.
 
 ## Włączenie kont i importu YouTube
 

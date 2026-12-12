@@ -6,20 +6,20 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { cloud, cloudRequest, forget, ServiceError, useAccount, useMusic } from './cloud'
 import {
-  coverUrl, formatTime, jumpNext, jumpPrevious, makeEntry, makePlaylist, move, normalizeState,
+  coverUrl, formatTime, initial, jumpNext, jumpPrevious, makeEntry, makePlaylist, move, normalizeState,
   queueSong, selectQueue, setShuffle, songKey, startPlaylist, type Entry, type Metadata, type Playlist,
   type QueueEntry, type Session, type Settings, type Song, type SongInfo,
 } from './model'
 import { type Capabilities, importSource, refreshMetadata, similar } from './providers'
 import { SourcePlayer, type Adapter } from './player'
-import { APP_NAME, Cover, Dialog, dragProps, DragHandle, IconButton, Menu, PlatformTag, QueuePanel,
+import { APP_NAME, Cover, Dialog, DragHandle, IconButton, Menu, PlatformTag, QueuePanel,
   SongLabel, type Translate } from './ui'
 
 type Page = 'home' | 'library' | 'history' | 'settings' | 'playlist' | 'privacy'
 type Modal = { type: 'playlist'; playlist?: Playlist } |
   { type: 'import'; destination?: string; queue?: boolean } |
   { type: 'transfer'; song: Song; playlist?: Playlist; entry?: Entry; move?: boolean } |
-  { type: 'delete'; playlist?: Playlist }
+  { type: 'delete'; playlist?: Playlist; local?: boolean }
 type PlayerStatus = 'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'blocked' | 'ended' | 'error'
 const noCapabilities: Capabilities = { youtube: false, sound: false }
 
@@ -134,7 +134,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     if (current) add(current.song)
     playlists.forEach(list => list.tracks.forEach(entry => add(entry.song)))
     session.upcoming.forEach(entry => add(entry.song))
-    session.history.slice(-200).forEach(entry => add(entry.song))
+    session.history.forEach(entry => add(entry.song))
     if (songRefs.size && soundHost.current) {
       void refreshMetadata([...songRefs.values()], soundHost.current, caps, publish, controller.signal).catch(() => {})
     }
@@ -383,6 +383,18 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
         session: previous.session.playlistId === list.id ? { ...previous.session, playlistId: null } : previous.session,
       }))
       go('library')
+    } else if (modal.local) {
+      transition.current++
+      adapter.current?.pause()
+      setPlayerStatus('idle')
+      setSourceOpen(false)
+      setOpen(false)
+      setExpanded(false)
+      trackTime(0)
+      setDuration(0)
+      update(initial)
+      forget('guest')
+      go('home')
     } else if (accountId) {
       try {
         await cloudRequest('delete-account', { confirm: true })
@@ -522,6 +534,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
             <button className="button subtle" disabled={!cloud} onClick={() => void accountAction()}>{email ? t('Wyloguj', 'Sign out') : t('Zaloguj przez Google', 'Sign in with Google')}</button>
             {accountId && (status === 'offline' || status === 'conflict') && <button className="button subtle" onClick={() => void reload()}>{t('Sprawdź zapis na koncie', 'Check account data')}</button>}
             {accountId && <button className="button danger" onClick={() => setModal({ type: 'delete' })}>{t('Usuń konto i dane','Delete account and data')}</button>}
+            {!accountId && (playlists.length > 0 || current || session.upcoming.length > 0) &&
+              <button className="button danger" onClick={() => setModal({ type: 'delete', local: true })}>{t('Usuń dane lokalne','Delete local data')}</button>}
           </div>
         </div>
         <div className="settings-card">
@@ -670,9 +684,11 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     {modal?.type === 'transfer' && <TransferDialog t={t} song={modal.song} info={info(modal.song)}
       lists={playlists.filter(list => !modal.move || list.id !== modal.playlist?.id)} close={() => setModal(undefined)}
       move={modal.move} submit={id => transfer(modal.song, id, modal.playlist, modal.move ? modal.entry : undefined)} />}
-    {modal?.type === 'delete' && <Dialog t={t} title={modal.playlist ? t('Usuń playlistę','Delete playlist') : t('Usuń konto','Delete account')}
+    {modal?.type === 'delete' && <Dialog t={t} title={modal.playlist ? t('Usuń playlistę','Delete playlist') : modal.local ? t('Usuń dane lokalne','Delete local data') : t('Usuń konto','Delete account')}
       close={() => setModal(undefined)}>
       <p>{modal.playlist ? t('Usunąć playlistę „','Delete playlist “') + modal.playlist.name + '”?'
+        : modal.local ? t('Usunąć playlisty, kolejkę i ustawienia zapisane w tej przeglądarce?',
+          'Delete playlists, queue and settings saved in this browser?')
         : t('Trwale usunąć konto MixStream, playlisty, kolejkę i ustawienia?',
           'Permanently delete your MixStream account, playlists, queue and settings?')}</p>
       <div className="dialog-actions"><button className="button subtle" onClick={() => setModal(undefined)}>{t('Anuluj','Cancel')}</button>
@@ -736,8 +752,8 @@ function PlaylistView({ playlist, t, search, setSearch, activeEntry, info, color
       <div className="track-columns" aria-hidden="true"><span>#</span><span>{t('Utwór','Track')}</span><span>{t('Źródło','Source')}</span><Clock3 size={15} /><span /></div>
       <ol className="track-list">{tracks.map(({ entry, index, data }) =>
         <li key={entry.id} className={'track-row ' + (activeEntry === entry.id ? 'current' : '')}
-          {...dragProps(entry.id, group, id => reorder(id, index))}>
-          <div className="index"><span>{index + 1}</span><DragHandle group={group} id={entry.id}
+          data-reorder-group={group} data-reorder-index={index}>
+          <div className="index"><span>{index + 1}</span><DragHandle group={group} onMove={to => reorder(entry.id, to)}
             label={t('Przeciągnij, aby zmienić kolejność','Drag to reorder')} /></div>
           <button className="track-title" aria-current={activeEntry === entry.id ? 'true' : undefined} onClick={() => play(entry.id)}>
             <Cover image={data?.image} /><SongLabel song={entry.song} metadata={data} />

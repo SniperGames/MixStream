@@ -78,26 +78,68 @@ export function SongLabel({ song, metadata }: { song: Song; metadata?: Metadata 
   </span>
 }
 
-export function dragProps(id: string, group: string, drop: (entry: string) => void) {
-  return {
-    onDragOver: (event: React.DragEvent) => {
-      if (!event.dataTransfer.types.includes(group)) return
-      event.preventDefault()
-      event.dataTransfer.dropEffect = 'move'
-    },
-    onDrop: (event: React.DragEvent) => {
-      if (!event.dataTransfer.types.includes(group)) return
-      event.preventDefault()
-      const from = event.dataTransfer.getData(group)
-      if (from && from !== id) drop(from)
-    },
+export function DragHandle({ group, label, onMove }: {
+  group: string; label: string; onMove(index: number): void
+}) {
+  type Drag = { x: number; y: number; pointer: number; moved: boolean; scroll: HTMLElement | null }
+  const drag = useRef<Drag | null>(null)
+  const target = useRef<HTMLElement | null>(null)
+  const animation = useRef(0)
+  function findTarget(x: number, y: number) {
+    const row = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-reorder-group]')
+    const candidate = row?.dataset.reorderGroup === group ? row : null
+    if (candidate === target.current) return
+    target.current?.classList.remove('drop-target')
+    target.current = candidate
+    candidate?.classList.add('drop-target')
   }
-}
-export function DragHandle({ id, group, label }: { id: string; group: string; label: string }) {
-  return <span className="drag-handle" title={label} draggable onDragStart={event => {
-    event.dataTransfer.setData(group, id)
-    event.dataTransfer.effectAllowed = 'move'
-  }}><GripVertical size={17} aria-hidden="true" /></span>
+  function stop() {
+    cancelAnimationFrame(animation.current)
+    target.current?.classList.remove('drop-target')
+    target.current = null
+    drag.current = null
+  }
+  useEffect(() => stop, [])
+  function follow() {
+    const moving = drag.current
+    if (!moving) return
+    const box = moving.scroll?.getBoundingClientRect()
+    if (box && moving.y >= box.top - 10 && moving.y <= box.bottom + 10) {
+      if (moving.y < box.top + 27) moving.scroll!.scrollTop -= 9
+      if (moving.y > box.bottom - 27) moving.scroll!.scrollTop += 9
+    }
+    findTarget(moving.x, moving.y)
+    animation.current = requestAnimationFrame(follow)
+  }
+  return <span className="drag-handle" title={label} aria-hidden="true"
+    onPointerDown={event => {
+      if (event.button !== 0 || drag.current) return
+      event.preventDefault()
+      event.currentTarget.setPointerCapture(event.pointerId)
+      drag.current = {
+        x: event.clientX, y: event.clientY, pointer: event.pointerId, moved: false,
+        scroll: event.currentTarget.closest('.queue-scroll, .content'),
+      }
+    }}
+    onPointerMove={event => {
+      const current = drag.current
+      if (!current || current.pointer !== event.pointerId) return
+      if (!current.moved && Math.hypot(current.x - event.clientX, current.y - event.clientY) < 5) return
+      current.x = event.clientX
+      current.y = event.clientY
+      if (!current.moved) { current.moved = true; follow() }
+    }}
+    onPointerUp={event => {
+      const current = drag.current
+      if (!current || current.pointer !== event.pointerId) return
+      if (current.moved) findTarget(event.clientX, event.clientY)
+      const index = target.current ? Number(target.current.dataset.reorderIndex) : -1
+      stop()
+      if (Number.isInteger(index) && index >= 0) onMove(index)
+    }}
+    onPointerCancel={stop} onLostPointerCapture={stop}>
+    <GripVertical size={17} />
+  </span>
 }
 
 export function QueuePanel({ t, close, clear, history, current, upcoming, info, activate, reorder, remove,
@@ -119,8 +161,9 @@ export function QueuePanel({ t, close, clear, history, current, upcoming, info, 
   function queueRow(entry: QueueEntry, index = -1, active = false) {
     const data = info(entry.song)
     return <li key={entry.id} ref={active ? now : undefined} aria-current={active ? 'true' : undefined}
-      className={'queue-row ' + (active ? 'current' : '')} {...(index >= 0 ? dragProps(entry.id, group, id => reorder(id, index)) : {})}>
-      {index >= 0 && <DragHandle id={entry.id} group={group} label={t('Przeciągnij, aby zmienić kolejność', 'Drag to reorder')} />}
+      className={'queue-row ' + (active ? 'current' : '')}
+      data-reorder-group={index >= 0 ? group : undefined} data-reorder-index={index >= 0 ? index : undefined}>
+      {index >= 0 && <DragHandle group={group} onMove={to => reorder(entry.id, to)} label={t('Przeciągnij, aby zmienić kolejność', 'Drag to reorder')} />}
       <button className="queue-track" onClick={() => activate(entry.id)}>
         <Cover image={data?.image} />
         <span className="queue-label"><SongLabel song={entry.song} metadata={data} />

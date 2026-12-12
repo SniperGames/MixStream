@@ -89,3 +89,114 @@ test('creates a playlist and opens queue on a narrow touch viewport', async ({ p
   await expect(page.getByRole('region', { name: 'Kolejka odtwarzania' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 })
+
+test('plays across providers and restores a reordered account queue in a second browser context', async ({ browser }) => {
+  const account = 'de03e235-a33f-47b6-aed3-f2995fcbd493'
+  const firstSong = {
+    song: { source: 'youtube', id: '0123456789a', url: 'https://www.youtube.com/watch?v=0123456789a' },
+    metadata: { title: 'Video A', artist: 'Producer', duration: 300, status: 'ok', madeForKids: false },
+  }
+  const lastSong = {
+    song: { source: 'youtube', id: '0123456789b', url: 'https://www.youtube.com/watch?v=0123456789b' },
+    metadata: { ...firstSong.metadata, title: 'Video B' },
+  }
+  let saved: { version: number; state: Record<string, unknown> } | undefined
+  const windows = await Promise.all([browser.newContext(), browser.newContext()])
+  try {
+    async function open(index: number) {
+      const page = await windows[index].newPage()
+      await fakeSource(page)
+      await page.addInitScript(id => {
+        if (!localStorage.getItem('sb-mixstream-test-auth-token')) localStorage.setItem('sb-mixstream-test-auth-token', JSON.stringify({
+          access_token: 'fixture', refresh_token: 'fixture-refresh', token_type: 'bearer',
+          expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600,
+          user: { id, email: 'test@example.invalid', aud: 'authenticated' },
+        }))
+      }, account)
+      await page.route('https://mixstream-test.supabase.co/**', async route => {
+        const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' }
+        const request = route.request()
+        if (request.method() === 'OPTIONS') { await route.fulfill({ status: 204, headers }); return }
+        const path = new URL(request.url()).pathname
+        const send = (json: unknown) => route.fulfill({ status: 200, json, headers })
+        if (path === '/functions/v1/music') {
+          const body = request.postDataJSON()
+          if (body.action === 'capabilities') { await send({ youtube: true, sound: false }); return }
+          if (body.action === 'youtubeList') {
+            await send(body.next ? { items: [lastSong], total: 2 } : { items: [firstSong], next: 'page-two', total: 2 })
+            return
+          }
+          if (body.action === 'youtubeVideos') { await send({ items: [firstSong, lastSong] }); return }
+        }
+        if (path === '/rest/v1/music_state') { await send(saved ? [saved] : []); return }
+        if (path === '/rest/v1/rpc/save_music_state') {
+          const body = request.postDataJSON()
+          if (body.expected_version !== (saved?.version ?? 0)) { await send(null); return }
+          saved = { version: body.expected_version + 1, state: body.snapshot }
+          await send(saved.version)
+          return
+        }
+        await route.abort()
+      })
+      await page.route('https://www.youtube.com/iframe_api', route => route.fulfill({
+        contentType: 'application/javascript',
+        body: `
+          window.YT = { Player: class {
+            constructor(element, configuration) {
+              this.element = element;
+              this.events = configuration.events;
+              this.time = 0;
+              setTimeout(() => this.events.onReady({ target: this }), 30);
+            }
+            cueVideoById(args) { this.time = args.startSeconds; }
+            loadVideoById(args) { this.time = args.startSeconds; this.playVideo(); }
+            playVideo() { this.events.onStateChange({ data: 1 }); }
+            pauseVideo() { this.events.onStateChange({ data: 2 }); }
+            setVolume() {}
+            getCurrentTime() { return this.time; }
+            getDuration() { return 300; }
+            seekTo(seconds) { this.time = seconds; }
+            destroy() { this.element.remove(); }
+          }}
+        `,
+      }))
+      await page.goto('/')
+      await expect(page.getByText('Zsynchronizowano', { exact: true })).toBeVisible()
+      return page
+    }
+    const desktop = await open(0)
+    await desktop.getByRole('button', { name: 'Importuj playlistę', exact: true }).click()
+    const dialog = desktop.getByRole('dialog')
+    await dialog.getByRole('textbox').fill('https://www.youtube.com/playlist?list=PL_test_playlist')
+    await dialog.getByRole('button', { name: 'Importuj', exact: true }).click()
+    await expect(dialog.getByRole('status')).toContainText('Dodano: 2')
+    await dialog.getByRole('button', { name: 'Zamknij', exact: true }).last().click()
+    await desktop.locator('main').getByRole('button', { name: 'Importuj', exact: true }).click()
+    await dialog.getByRole('textbox').fill(rows[0].permalink_url)
+    await dialog.getByRole('button', { name: 'Importuj', exact: true }).click()
+    await expect(dialog.getByRole('status')).toContainText('Dodano: 1')
+    await dialog.getByRole('button', { name: 'Zamknij', exact: true }).last().click()
+    await expect(desktop.locator('.track-row strong')).toHaveText(['Video A','Video B','Test 001'])
+    await desktop.getByRole('button', { name: 'Video A Producer', exact: true }).click()
+    await expect(desktop.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeVisible()
+    await desktop.getByRole('button', { name: 'Kolejka odtwarzania', exact: true }).click()
+    const queue = desktop.getByRole('region', { name: 'Kolejka odtwarzania' })
+    const sound = queue.locator('.queue-row').filter({ hasText: 'Test 001' })
+    await sound.getByLabel('Opcje w kolejce').click()
+    await sound.getByRole('button', { name: 'Odtwórz jako następny' }).click()
+    await desktop.getByRole('button', { name: 'Następny utwór', exact: true }).click()
+    await expect(queue.locator('.current strong')).toHaveText('Test 001')
+    await expect(desktop.locator('.source-frame.soundcloud iframe')).toBeVisible()
+    await desktop.getByRole('slider', { name: 'Pozycja odtwarzania' }).fill('157')
+    await expect(desktop.getByText('Zsynchronizowano', { exact: true })).toBeVisible()
+    const mobile = await open(1)
+    await mobile.setViewportSize({ width: 390, height: 844 })
+    await mobile.getByRole('button', { name: 'Kolejka odtwarzania', exact: true }).click()
+    const synced = mobile.getByRole('region', { name: 'Kolejka odtwarzania' })
+    await expect(synced.locator('.queue-row strong')).toHaveText(['Video A', 'Test 001', 'Video B'])
+    await expect(mobile.locator('.timeline time').first()).toHaveText('2:37')
+    await mobile.getByRole('button', { name: 'Następny utwór', exact: true }).click()
+    await expect(synced.locator('.current strong')).toHaveText('Video B')
+    await expect(mobile.locator('.source-frame.youtube')).toBeVisible()
+  } finally { await Promise.all(windows.map(window => window.close())) }
+})

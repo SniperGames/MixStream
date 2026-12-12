@@ -61,6 +61,7 @@ describe('playback queue', () => {
   it('rejects spoofed platforms and parses mixed YouTube playlist links', () => {
     expect(parseSource('https://www.youtube.com.evil.example/watch?v=0123456789a')).toBeNull()
     expect(parseSource('https://youtube.com/watch?v=0123456789a&list=PLabc')).toEqual({ source: 'youtube', type: 'playlist', id: 'PLabc' })
+    expect(parseSource('https://m.soundcloud.com/artist/track')).toMatchObject({ url: 'https://soundcloud.com/artist/track' })
     expect(parseSource('https://youtu.be/0123456789a?t=20')).toEqual({ source: 'youtube', type: 'track', id: '0123456789a' })
   })
 })

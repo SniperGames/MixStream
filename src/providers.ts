@@ -77,7 +77,8 @@ export function soundFrame(url: string, autoplay = false) {
   })
 }
 
-export function soundInfo(row: SoundRow, origin?: string): SongInfo | null {
+export function soundInfo(row: SoundRow | null, origin?: string): SongInfo | null {
+  if (!row) return null
   const parsed = row.permalink_url ? parseSource(row.permalink_url) : null
   const rawId = String(row.urn ?? row.id ?? '').split(':').at(-1)
   if (!/^[0-9]{1,24}$/.test(rawId ?? '') || !row.title || parsed?.source !== 'soundcloud') return null
@@ -141,7 +142,8 @@ export async function importSource(value: string, host: HTMLElement, caps: Capab
     try {
       const resolved = await api({ action: 'soundResolve', url: parsed.url }, signal)
       if (!resolved.playlist) return { items: resolved.items ?? [], skipped: 0 }
-      return await pages({ action: 'soundList', id: resolved.playlist }, progress, signal)
+      const result = await pages({ action: 'soundList', id: resolved.playlist }, progress, signal)
+      return { ...result, items: result.items.map(item => ({ ...item, song: { ...item.song, origin: parsed.url } })) }
     } catch (error) {
       if (signal?.aborted || (error instanceof ServiceError && error.code === 'quota')) throw error
       return widgetImport(parsed.url, host, signal)
