@@ -47,7 +47,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   const { state, stateRef, status, update, reload } = useMusic(accountId)
   const { session, playlists, settings } = state
   const t: Translate = (pl, en) => settings.language === 'pl' ? pl : en
-  const [page, setPage] = useState<Page>('home')
+  const [page, setPage] = useState<Page>(() => new URLSearchParams(location.search).get('view') === 'privacy' ? 'privacy' : 'home')
   const [selected, setSelected] = useState<string>()
   const [search, setSearch] = useState('')
   const [modal, setModal] = useState<Modal>()
@@ -92,6 +92,10 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     setMetadata(metadataRef.current)
   }
   function go(destination: Page, id?: string) {
+    const address = new URL(location.href)
+    if (destination === 'privacy') address.searchParams.set('view', 'privacy')
+    else address.searchParams.delete('view')
+    if (address.href !== location.href) history.replaceState(null, '', address)
     setSearch('')
     setSelected(id)
     setPage(destination)
@@ -502,6 +506,11 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
           <h2>{t('Moje playlisty','My playlists')}</h2>
           {playlists.length > 0 && <button className="button text" onClick={() => go('library')}>{t('Otwórz bibliotekę','Open library')}</button>}
         </div>{libraryCards}</section>
+        <a className="privacy-link" href="?view=privacy" onClick={event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+          event.preventDefault()
+          go('privacy')
+        }}>{t('Prywatność i warunki', 'Privacy and terms')}</a>
       </>}
       {page === 'library' && <section className="collection-section standalone">
         <div className="section-heading"><h1>{t('Moje playlisty','My playlists')}</h1>

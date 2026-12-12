@@ -4,6 +4,8 @@ Wspólne playlisty i kolejka odtwarzania YouTube oraz SoundCloud. Interfejs PL/E
 
 **Strona:** [snipergames.github.io/MixStream/](https://snipergames.github.io/MixStream/)
 
+[Prywatność i warunki](https://snipergames.github.io/MixStream/?view=privacy)
+
 ## Korzystanie
 
 1. Wybierz **Importuj playlistę** i wklej publiczny link do utworu lub playlisty. Kolejne importy w widoku otwartej playlisty dopisują utwory na końcu, w kolejności źródłowej.
