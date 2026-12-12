@@ -507,7 +507,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
 
   const openImport = (destination?: string, queue?: boolean) => setModal({ type: 'import', destination, queue })
   const toggleAuto = () => changeSetting('autoplay', !settings.autoplay)
-  const playingLabel = active ? t('Wstrzymaj', 'Pause') : t('Odtwórz', 'Play')
+  const playingLabel = playerStatus === 'blocked' ? t('Wznów odtwarzanie', 'Resume playback') :
+    active ? t('Wstrzymaj', 'Pause') : t('Odtwórz', 'Play')
   const effectiveVolume = settings.muted ? 0 : settings.volume
   const total = duration || currentData?.duration || 0
   const statusText = {

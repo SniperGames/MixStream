@@ -19,6 +19,9 @@ async function fakeSource(page: Page, sparse = false, initialCount = rows.length
         sessionStorage.setItem('mixstream-fixture-count', String(playlistCount));
       });
       const views = new WeakMap();
+      window.addEventListener('mixstream-fixture-sound-finished', () => {
+        views.get(document.querySelector('.source-frame.soundcloud iframe'))?.finish();
+      });
       const names = ['READY','ERROR','PLAY','PAUSE','PLAY_PROGRESS','SEEK','FINISH'];
       function widget(frame) {
         const callbacks = {};
@@ -37,6 +40,7 @@ async function fakeSource(page: Page, sparse = false, initialCount = rows.length
           getDuration(cb) { cb(310000); },
           play() { callbacks.PLAY?.(); callbacks.PLAY_PROGRESS?.({ currentPosition: position }); },
           pause() { callbacks.PAUSE?.(); },
+          finish() { callbacks.FINISH?.(); },
           seekTo(ms) { position = ms; callbacks.SEEK?.({ currentPosition: position }); callbacks.PLAY_PROGRESS?.({ currentPosition: position }); },
           setVolume(value) { frame.dataset.volume = value; }
         };
@@ -185,6 +189,8 @@ test('plays across providers and restores a reordered account queue in a second 
       await page.route('https://www.youtube.com/iframe_api', route => route.fulfill({
         contentType: 'application/javascript',
         body: `
+          let blockNextHiddenPlay = false;
+          window.addEventListener('mixstream-fixture-block-autoplay', () => { blockNextHiddenPlay = true; });
           window.YT = { Player: class {
             constructor(element, configuration) {
               this.element = element;
@@ -194,7 +200,14 @@ test('plays across providers and restores a reordered account queue in a second 
             }
             cueVideoById(args) { this.time = args.startSeconds; }
             loadVideoById(args) { this.time = args.startSeconds; this.playVideo(); }
-            playVideo() { this.events.onStateChange({ data: 1 }); }
+            playVideo() {
+              if (document.hidden && blockNextHiddenPlay) {
+                blockNextHiddenPlay = false;
+                this.events.onAutoplayBlocked();
+                return;
+              }
+              this.events.onStateChange({ data: 1 });
+            }
             pauseVideo() { this.events.onStateChange({ data: 2 }); }
             setVolume() {}
             getCurrentTime() { return this.time; }
@@ -251,12 +264,24 @@ test('plays across providers and restores a reordered account queue in a second 
     const synced = mobile.getByRole('region', { name: 'Kolejka odtwarzania' })
     await expect(synced.locator('.queue-row strong')).toHaveText(['Video A', 'Test 001', 'Video B'])
     await expect(mobile.locator('.timeline time').first()).toHaveText('2:37')
+    const mobilePause = mobile.getByRole('button', { name: 'Wstrzymaj', exact: true })
+    await mobile.getByRole('contentinfo').getByRole('button', { name: 'Odtwórz', exact: true }).click()
+    await expect(mobilePause).toBeVisible()
+    const finishSound = () => mobile.evaluate(() => window.dispatchEvent(new Event('mixstream-fixture-sound-finished')))
     await switchTab(mobile, true)
-    await mobile.getByRole('button', { name: 'Następny utwór', exact: true }).click()
+    await finishSound()
     await expect(synced.locator('.current strong')).toHaveText('Video B')
     await expect(mobile.locator('.source-frame.youtube')).toBeVisible()
-    await expect(mobile.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeHidden()
+    await expect(mobilePause).toBeVisible()
+
+    await mobile.getByRole('button', { name: 'Poprzedni utwór', exact: true }).click()
+    await expect(synced.locator('.current strong')).toHaveText('Test 001')
+    await expect(mobilePause).toBeVisible()
+    await mobile.evaluate(() => window.dispatchEvent(new Event('mixstream-fixture-block-autoplay')))
+    await finishSound()
+    await expect(synced.locator('.current strong')).toHaveText('Video B')
+    await expect(mobile.getByRole('button', { name: 'Wznów odtwarzanie', exact: true })).toBeVisible()
     await switchTab(mobile, false)
-    await expect(mobile.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeVisible()
+    await expect(mobilePause).toBeVisible()
   } finally { await Promise.all(windows.map(window => window.close())) }
 })

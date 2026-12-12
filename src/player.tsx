@@ -37,18 +37,30 @@ export function SourcePlayer(props: Props) {
     let waiting = 0
     let dispose = () => {}
     let autoplayTimer: ReturnType<typeof setTimeout> | null = null
+    let retryWhenVisible = false
     const timeout = setTimeout(() => { if (!ready) report('error') }, 16000)
     const report: Props['onStatus'] = status => { if (!disposed) latest.current.onStatus(status) }
     const time: Props['onTime'] = (value, duration) => { if (!disposed) latest.current.onTime(value, duration) }
-    const cancelAutoplayTimer = () => {
+    function cancelPlaybackAttempt() {
       if (autoplayTimer) clearTimeout(autoplayTimer)
       autoplayTimer = null
+      retryWhenVisible = false
+    }
+    function playbackBlocked() {
+      cancelPlaybackAttempt()
+      if (disposed) return
+      retryWhenVisible = document.hidden
+      report('blocked')
     }
     function playWithFallback(startPlayback: () => void) {
-      cancelAutoplayTimer()
-      autoplayTimer = setTimeout(() => report('blocked'), 6000)
+      cancelPlaybackAttempt()
+      autoplayTimer = setTimeout(playbackBlocked, 6000)
       startPlayback()
     }
+    function retryAfterTabChange() {
+      if (!document.hidden && retryWhenVisible) latest.current.adapter.current?.play()
+    }
+    document.addEventListener('visibilitychange', retryAfterTabChange)
     function markReady(adapter: Adapter) {
       ready = true
       clearTimeout(timeout)
@@ -63,11 +75,6 @@ export function SourcePlayer(props: Props) {
         if (disposed) return
         const mount = document.createElement('div')
         node.append(mount)
-        let startWhenVisible = false
-        let controls: Adapter | undefined
-        function startDeferredPlayback() {
-          if (!document.hidden && startWhenVisible) controls?.play()
-        }
         const player = new window.YT!.Player(mount, {
           host: 'https://www.youtube-nocookie.com',
           width: '100%', height: '100%',
@@ -76,10 +83,8 @@ export function SourcePlayer(props: Props) {
             onReady({ target }) {
               const args = { videoId: song.id, startSeconds: start }
               if (disposed) return
-              controls = {
+              const controls = {
                 play() {
-                  startWhenVisible = document.hidden
-                  if (startWhenVisible) return
                   playWithFallback(() => {
                     if (!waiting) { waiting = 1; target.loadVideoById(args) }
                     else target.playVideo()
@@ -87,8 +92,7 @@ export function SourcePlayer(props: Props) {
                 },
                 pause() {
                   pausedByUser = true
-                  startWhenVisible = false
-                  cancelAutoplayTimer()
+                  cancelPlaybackAttempt()
                   target.pauseVideo()
                 },
                 seek(seconds: number) { target.seekTo(seconds, true) },
@@ -100,31 +104,24 @@ export function SourcePlayer(props: Props) {
             onStateChange({ data }) {
               if (disposed) return
               if (data === 1) {
-                cancelAutoplayTimer()
-                startWhenVisible = false
+                cancelPlaybackAttempt()
                 report('playing')
               }
-              if (data === 2) {
-                cancelAutoplayTimer()
+              if (data === 2 && !retryWhenVisible) {
+                cancelPlaybackAttempt()
                 if (ready) time(player.getCurrentTime(), player.getDuration())
                 report('paused')
               }
               if (data === 0) {
-                startWhenVisible = false
-                cancelAutoplayTimer()
+                cancelPlaybackAttempt()
                 report('ended')
               }
             },
             onError() {
-              startWhenVisible = false
-              cancelAutoplayTimer()
+              cancelPlaybackAttempt()
               report('error')
             },
-            onAutoplayBlocked() {
-              cancelAutoplayTimer()
-              startWhenVisible = false
-              report('blocked')
-            },
+            onAutoplayBlocked: playbackBlocked,
           },
         })
         const interval = window.setInterval(() => {
@@ -132,9 +129,7 @@ export function SourcePlayer(props: Props) {
           const duration = player.getDuration()
           if (duration > 0) time(player.getCurrentTime(), duration)
         }, 350)
-        document.addEventListener('visibilitychange', startDeferredPlayback)
         dispose = () => {
-          document.removeEventListener('visibilitychange', startDeferredPlayback)
           window.clearInterval(interval)
           player.destroy()
         }
@@ -158,20 +153,21 @@ export function SourcePlayer(props: Props) {
           })
           markReady({
             play: () => playWithFallback(() => widget.play()),
-            pause() { pausedByUser = true; cancelAutoplayTimer(); widget.pause() },
+            pause() { pausedByUser = true; cancelPlaybackAttempt(); widget.pause() },
             seek(seconds) { seek = seconds; widget.seekTo(seconds * 1000) },
             volume: value => widget.setVolume(value),
           })
         })
         widget.bind(events.PLAY, () => {
-          cancelAutoplayTimer()
+          cancelPlaybackAttempt()
           if (first && seek > 0) widget.seekTo(seek * 1000)
           first = false
           report('playing')
           widget.getDuration(ms => time(seek, ms / 1000))
         })
         widget.bind(events.PAUSE, () => {
-          cancelAutoplayTimer()
+          if (retryWhenVisible) return
+          cancelPlaybackAttempt()
           report('paused')
           widget.getPosition(ms => { if (!disposed && !first) latest.current.onSeek(ms / 1000) })
         })
@@ -180,7 +176,7 @@ export function SourcePlayer(props: Props) {
           if (!disposed && Number.isFinite(data.currentPosition)) latest.current.onSeek(data.currentPosition / 1000)
         })
         widget.bind(events.FINISH, () => report('ended'))
-        widget.bind(events.ERROR, () => { cancelAutoplayTimer(); report('error') })
+        widget.bind(events.ERROR, () => { cancelPlaybackAttempt(); report('error') })
         dispose = () => {
           Object.values(events).forEach(event => widget.unbind(event))
           frame.remove()
@@ -189,8 +185,9 @@ export function SourcePlayer(props: Props) {
     }
     return () => {
       disposed = true
+      document.removeEventListener('visibilitychange', retryAfterTabChange)
       clearTimeout(timeout)
-      cancelAutoplayTimer()
+      cancelPlaybackAttempt()
       latest.current.adapter.current = null
       dispose()
       node.replaceChildren()
