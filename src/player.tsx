@@ -15,6 +15,7 @@ type Props = {
   youtubeQueue: QueueEntry[]
   onYouTubeTrack(entryId: string): void
   start: number
+  restored: boolean
   auto: boolean
   volume: number
   adapter: RefObject<Adapter | null>
@@ -37,7 +38,7 @@ export function SourcePlayer(props: Props) {
   const youtubeQueueKey = props.youtubeQueue.map(item => item.id).join(',')
   useEffect(() => {
     const node = host.current!
-    const { start } = latest.current
+    const { start, restored } = latest.current
     const song = entry.song
     let disposed = false
     let ready = false
@@ -95,23 +96,27 @@ export function SourcePlayer(props: Props) {
         let loaded: QueueEntry[] = []
         let index = 0
         let playing = false
+        let resume: 'cued' | 'starting' | 'retrying' | undefined = restored ? 'cued' : undefined
         let advanceTimer: ReturnType<typeof setTimeout> | null = null
 
         function cancelAdvanceTimer() {
           if (advanceTimer) clearTimeout(advanceTimer)
           advanceTimer = null
         }
-        function syncYouTube() {
-          const { entry, youtubeQueue, start, auto } = latest.current
-          const queue = typeof player.loadPlaylist === 'function' && youtubeQueue.length ? youtubeQueue : [entry]
+        function syncYouTube(forcePlay = false) {
+          const { entry: current, youtubeQueue, start, auto } = latest.current
+          if (current.id !== entry.id) resume = undefined
+          const queue = typeof player.loadPlaylist === 'function' && youtubeQueue.length ? youtubeQueue : [current]
           const remaining = loaded.slice(index)
-          if (remaining.length === queue.length && remaining.every((item, offset) => item.id === queue[offset].id)) return
+          const sameQueue = remaining.length === queue.length && remaining.every((item, offset) => item.id === queue[offset].id)
+          if (!forcePlay && (sameQueue || (resume && autoplayTimer))) return
 
           // Reuse the active iframe. A YouTube run can advance inside the player,
           // without a fresh iframe or a new play command when the next video starts.
-          const sameTrack = loaded[index]?.id === entry.id
-          const position = sameTrack ? player.getCurrentTime() : start
-          const shouldPlay = sameTrack ? playing : auto
+          const sameTrack = loaded[index]?.id === current.id
+          const position = sameTrack && !resume ? player.getCurrentTime() : start
+          const shouldPlay = forcePlay || (sameTrack ? playing : auto)
+          if (shouldPlay && resume === 'cued') resume = 'starting'
           cancelAdvanceTimer()
           cancelPlaybackAttempt()
           loaded = queue
@@ -121,13 +126,13 @@ export function SourcePlayer(props: Props) {
             if (shouldPlay) playWithFallback(() => player.loadPlaylist(ids, 0, position))
             else player.cuePlaylist(ids, 0, position)
           } else {
-            const args = { videoId: entry.song.id, startSeconds: position }
+            const args = { videoId: current.song.id, startSeconds: position }
             if (shouldPlay) playWithFallback(() => player.loadVideoById(args))
             else player.cueVideoById(args)
           }
         }
         function syncPlayingIndex() {
-          if (!latest.current.active || loaded.length < 2) return
+          if (!latest.current.active || resume || loaded.length < 2) return
           const ids = player.getPlaylist()
           if (!ids?.length || ids.some((id, offset) => id !== loaded[offset]?.song.id)) return
           const nextIndex = player.getPlaylistIndex()
@@ -147,10 +152,16 @@ export function SourcePlayer(props: Props) {
               if (disposed) return
               youtubeSync.current = syncYouTube
               markReady({
-                play: () => playWithFallback(() => target.playVideo()),
+                play() {
+                  if (resume && latest.current.entry.id === entry.id) {
+                    resume = 'cued'
+                    syncYouTube(true)
+                  } else playWithFallback(() => target.playVideo())
+                },
                 pause() {
                   pausedByUser = true
                   playing = false
+                  if (resume) resume = 'cued'
                   cancelAdvanceTimer()
                   cancelPlaybackAttempt()
                   target.pauseVideo()
@@ -167,19 +178,23 @@ export function SourcePlayer(props: Props) {
                 return
               }
               if (data === 1) {
+                const resumed = resume !== undefined
+                resume = undefined
                 cancelAdvanceTimer()
                 cancelPlaybackAttempt()
                 syncPlayingIndex()
                 playing = true
                 report('playing')
+                if (resumed && loaded[index]?.id === latest.current.entry.id) syncYouTube()
               }
-              if (data === 2 && !retryWhenVisible) {
+              if (data === 2 && !retryWhenVisible && (!resume || resume === 'cued')) {
                 cancelPlaybackAttempt()
                 playing = false
-                if (ready) time(player.getCurrentTime(), player.getDuration())
+                if (ready && !resume) time(player.getCurrentTime(), player.getDuration())
                 report('paused')
               }
-              if (data === 0) {
+              if (data === 3 && resume === 'cued') resume = 'starting'
+              if (data === 0 && !resume) {
                 playing = false
                 cancelPlaybackAttempt()
                 cancelAdvanceTimer()
@@ -191,8 +206,19 @@ export function SourcePlayer(props: Props) {
               }
             },
             onError() {
+              if (disposed) return
               cancelAdvanceTimer()
               cancelPlaybackAttempt()
+              if (resume && latest.current.active && latest.current.entry.id === entry.id) {
+                if (resume === 'starting') {
+                  resume = 'retrying'
+                  syncYouTube(true)
+                } else {
+                  resume = 'cued'
+                  playbackBlocked()
+                }
+                return
+              }
               syncPlayingIndex()
               report('error')
             },
@@ -206,7 +232,7 @@ export function SourcePlayer(props: Props) {
           },
         })
         const interval = window.setInterval(() => {
-          if (!ready || !latest.current.active) return
+          if (!ready || !latest.current.active || resume) return
           const duration = player.getDuration()
           if (duration > 0) time(player.getCurrentTime(), duration)
         }, 350)

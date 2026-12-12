@@ -225,6 +225,13 @@ test('plays across providers and restores a reordered account queue in a second 
             getPlaylist() { return this.ids; }
             getPlaylistIndex() { return this.index; }
             playVideo() {
+              const errors = Number(sessionStorage.getItem('mixstream-fixture-restore-error'));
+              if (this.time > 0 && errors > 0) {
+                sessionStorage.setItem('mixstream-fixture-restore-error', String(errors - 1));
+                this.element.dataset.resumeError = 'true';
+                this.events.onError({ data: 5 });
+                return;
+              }
               if (document.hidden && blockNextHiddenPlay) {
                 blockNextHiddenPlay = false;
                 this.events.onAutoplayBlocked();
@@ -275,9 +282,33 @@ test('plays across providers and restores a reordered account queue in a second 
     await switchTab(desktop, true)
     await switchTab(desktop, false)
     await expect(pause).toBeHidden()
-    await desktop.getByRole('contentinfo').getByRole('button', { name: 'Odtwórz', exact: true }).click()
-    await expect(pause).toBeVisible()
+    await expect(desktop.getByText('Zsynchronizowano', { exact: true })).toBeVisible()
+    await desktop.evaluate(() => sessionStorage.setItem('mixstream-fixture-restore-error', '1'))
+    await desktop.reload()
     const frame = desktop.locator('.source-frame.youtube > div')
+    const controls = desktop.getByRole('contentinfo')
+    const play = controls.getByRole('button', { name: 'Odtwórz', exact: true })
+    await expect(frame).toHaveAttribute('data-loads', '1')
+    await expect(desktop.locator('.timeline time').first()).toHaveText('1:47')
+    await play.click()
+    await expect(frame).toHaveAttribute('data-resume-error', 'true')
+    await expect(pause).toBeVisible()
+    await expect(desktop.locator('.player-song strong')).toHaveText('Video A')
+    await expect(desktop.locator('.timeline time').first()).toHaveText('1:47')
+    await expect(desktop.getByText('Utwór jest niedostępny w odtwarzaczu źródłowym.')).toHaveCount(0)
+
+    await pause.click()
+    await desktop.evaluate(() => sessionStorage.setItem('mixstream-fixture-restore-error', '2'))
+    await desktop.reload()
+    await expect(frame).toHaveAttribute('data-loads', '1')
+    await play.click()
+    const resume = controls.getByRole('button', { name: 'Wznów odtwarzanie', exact: true })
+    await expect(resume).toBeVisible()
+    await expect(desktop.locator('.player-song strong')).toHaveText('Video A')
+    await expect(desktop.locator('.timeline time').first()).toHaveText('1:47')
+    await resume.click()
+    await expect(pause).toBeVisible()
+
     const nativeLoads = await frame.getAttribute('data-loads')
     await switchTab(desktop, true)
     await desktop.evaluate(() => window.dispatchEvent(new Event('mixstream-fixture-video-finished')))
@@ -285,6 +316,7 @@ test('plays across providers and restores a reordered account queue in a second 
     await expect(pause).toBeVisible()
     await expect(frame).toHaveAttribute('data-loads', nativeLoads!)
     await switchTab(desktop, false)
+    await desktop.locator('.sidebar-library').getByRole('button', { name: 'Moja playlista', exact: true }).click()
     await desktop.getByRole('main').getByRole('button', { name: 'Video A Producer', exact: true }).click()
     await desktop.getByRole('button', { name: 'Kolejka odtwarzania', exact: true }).click()
     const queue = desktop.getByRole('region', { name: 'Kolejka odtwarzania' })

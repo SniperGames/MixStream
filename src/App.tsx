@@ -66,6 +66,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   const [duration, setDuration] = useState(0)
   const [sourceOpen, setSourceOpen] = useState(settings.restore && !!session.current)
   const autoStart = useRef(false)
+  const restoredSession = useRef(true)
   const adapter = useRef<Adapter | null>(null)
   const soundHost = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLElement>(null)
@@ -188,6 +189,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   function activate(next: Session, autoplay = true) {
     transition.current++
     adapter.current?.pause()
+    restoredSession.current = false
     autoStart.current = autoplay
     amendSession(() => next)
     trackTime(next.position)
@@ -288,6 +290,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
       upcoming: [...live.history.slice(previousIndex + 1), ...(live.current ? [live.current] : []), ...live.upcoming],
     }
     transition.current++
+    restoredSession.current = false
     amendSession(() => next)
     trackTime(0)
     setDuration(info(next.current!.song)?.duration ?? 0)
@@ -712,6 +715,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
             if (!entry) return null
             return <div key={source} hidden={!isCurrent}>
               <SourcePlayer entry={entry} active={isCurrent} start={isCurrent ? session.position : 0}
+                restored={isCurrent && restoredSession.current}
                 auto={isCurrent && autoStart.current} volume={effectiveVolume}
                 youtubeQueue={getYouTubeQueue(entry, isCurrent ? session.upcoming : session.upcoming.slice(1))}
                 onYouTubeTrack={onYouTubeTrack} adapter={adapter} onStatus={onPlayerStatus} onTime={trackTime}
