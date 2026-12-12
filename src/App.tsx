@@ -276,6 +276,23 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     adapter.current.play()
   }
 
+  function onYouTubeTrack(id: string) {
+    const live = stateRef.current.session
+    if (live.current?.id === id) return
+    const index = live.upcoming.findIndex(item => item.id === id)
+    const previousIndex = live.history.findIndex(item => item.id === id)
+    if (index < 0 && previousIndex < 0) return
+    const next = index >= 0 ? { ...selectQueue(live, id), upcoming: live.upcoming.slice(index + 1) } : {
+      ...live, current: live.history[previousIndex], position: 0,
+      history: live.history.slice(0, previousIndex),
+      upcoming: [...live.history.slice(previousIndex + 1), ...(live.current ? [live.current] : []), ...live.upcoming],
+    }
+    transition.current++
+    amendSession(() => next)
+    trackTime(0)
+    setDuration(info(next.current!.song)?.duration ?? 0)
+  }
+
   function onPlayerStatus(value: Exclude<PlayerStatus,'idle'|'loading'>) {
     setPlayerStatus(value)
     if (value === 'playing') fails.current.clear()
@@ -293,6 +310,23 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
 
   const metadataBlocked = currentData?.status === 'unavailable'
   const youtubePending = current?.song.source === 'youtube' && !currentData
+  function getYouTubeQueue(first: QueueEntry, remaining: QueueEntry[]) {
+    if (first.song.source !== 'youtube') return []
+    const queue = [first]
+    if (session.repeat === 'one') return queue
+    for (const entry of remaining) {
+      const data = info(entry.song)
+      if (entry.song.source !== 'youtube' || !data || data.status === 'unavailable') break
+      queue.push(entry)
+    }
+    return queue
+  }
+
+  const following = active && session.repeat !== 'one' ? session.upcoming[0] : undefined
+  const followingData = following ? info(following.song) : undefined
+  const prepared = current && following && following.song.source !== current.song.source &&
+    followingData?.status !== 'unavailable' && (following.song.source !== 'youtube' || followingData) ? following : undefined
+
   useEffect(() => {
     if (sourceOpen && metadataBlocked) onPlayerStatus('error')
   }, [sourceOpen, metadataBlocked, current?.id])
@@ -672,9 +706,18 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
       <div className="now-card">
         <div className="now-heading"><h2>{t('Teraz odtwarzane','Now playing')}</h2><Activity size={17} /></div>
         {current && sourceOpen && !youtubePending && !metadataBlocked ?
-          <SourcePlayer entry={current} start={session.position} auto={autoStart.current} volume={effectiveVolume}
-            adapter={adapter} onStatus={onPlayerStatus} onTime={trackTime} onSeek={savePosition} onInfo={item => publish([item])} /> :
-          <Cover className="now-cover" image={currentData?.image} />}
+          (['soundcloud', 'youtube'] as const).map(source => {
+            const isCurrent = current.song.source === source
+            const entry = isCurrent ? current : prepared?.song.source === source ? prepared : undefined
+            if (!entry) return null
+            return <div key={source} hidden={!isCurrent}>
+              <SourcePlayer entry={entry} active={isCurrent} start={isCurrent ? session.position : 0}
+                auto={isCurrent && autoStart.current} volume={effectiveVolume}
+                youtubeQueue={getYouTubeQueue(entry, isCurrent ? session.upcoming : session.upcoming.slice(1))}
+                onYouTubeTrack={onYouTubeTrack} adapter={adapter} onStatus={onPlayerStatus} onTime={trackTime}
+                onSeek={savePosition} onInfo={item => publish([item])} />
+            </div>
+          }) : <Cover className="now-cover" image={currentData?.image} />}
         {current && <div className="now-meta">
           <SongLabel song={current.song} metadata={currentData} />
           <div className="now-links"><PlatformTag source={current.song.source} />

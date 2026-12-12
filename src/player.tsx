@@ -11,6 +11,9 @@ export type Adapter = {
 }
 type Props = {
   entry: QueueEntry
+  active: boolean
+  youtubeQueue: QueueEntry[]
+  onYouTubeTrack(entryId: string): void
   start: number
   auto: boolean
   volume: number
@@ -25,7 +28,13 @@ export function SourcePlayer(props: Props) {
   const host = useRef<HTMLDivElement>(null)
   const latest = useRef(props)
   latest.current = props
+  const youtubeSync = useRef<() => void>(() => {})
+  const ownAdapter = useRef<Adapter | null>(null)
+  const wasActive = useRef(props.active)
+  const preloadFailed = useRef(false)
   const { entry } = props
+  const sourceKey = entry.song.source === 'youtube' ? 'youtube' : entry.id
+  const youtubeQueueKey = props.youtubeQueue.map(item => item.id).join(',')
   useEffect(() => {
     const node = host.current!
     const { start } = latest.current
@@ -34,13 +43,18 @@ export function SourcePlayer(props: Props) {
     let ready = false
     let seek = start
     let pausedByUser = false
-    let waiting = 0
     let dispose = () => {}
     let autoplayTimer: ReturnType<typeof setTimeout> | null = null
     let retryWhenVisible = false
     const timeout = setTimeout(() => { if (!ready) report('error') }, 16000)
-    const report: Props['onStatus'] = status => { if (!disposed) latest.current.onStatus(status) }
-    const time: Props['onTime'] = (value, duration) => { if (!disposed) latest.current.onTime(value, duration) }
+    const report: Props['onStatus'] = status => {
+      if (disposed) return
+      if (latest.current.active) latest.current.onStatus(status)
+      else if (status === 'error') preloadFailed.current = true
+    }
+    const time: Props['onTime'] = (value, duration) => {
+      if (!disposed && latest.current.active) latest.current.onTime(value, duration)
+    }
     function cancelPlaybackAttempt() {
       if (autoplayTimer) clearTimeout(autoplayTimer)
       autoplayTimer = null
@@ -58,16 +72,19 @@ export function SourcePlayer(props: Props) {
       startPlayback()
     }
     function retryAfterTabChange() {
-      if (!document.hidden && retryWhenVisible) latest.current.adapter.current?.play()
+      if (latest.current.active && !document.hidden && retryWhenVisible) ownAdapter.current?.play()
     }
     document.addEventListener('visibilitychange', retryAfterTabChange)
-    function markReady(adapter: Adapter) {
+    function markReady(adapter: Adapter, playOnReady = latest.current.auto) {
       ready = true
       clearTimeout(timeout)
-      latest.current.adapter.current = adapter
+      ownAdapter.current = adapter
       adapter.volume(latest.current.volume)
+      if (!latest.current.active) return
+      wasActive.current = true
+      latest.current.adapter.current = adapter
       report('ready')
-      if (latest.current.auto && !pausedByUser) adapter.play()
+      if (playOnReady && !pausedByUser) adapter.play()
     }
 
     if (song.source === 'youtube') {
@@ -75,61 +92,127 @@ export function SourcePlayer(props: Props) {
         if (disposed) return
         const mount = document.createElement('div')
         node.append(mount)
+        let loaded: QueueEntry[] = []
+        let index = 0
+        let playing = false
+        let advanceTimer: ReturnType<typeof setTimeout> | null = null
+
+        function cancelAdvanceTimer() {
+          if (advanceTimer) clearTimeout(advanceTimer)
+          advanceTimer = null
+        }
+        function syncYouTube() {
+          const { entry, youtubeQueue, start, auto } = latest.current
+          const queue = typeof player.loadPlaylist === 'function' && youtubeQueue.length ? youtubeQueue : [entry]
+          const remaining = loaded.slice(index)
+          if (remaining.length === queue.length && remaining.every((item, offset) => item.id === queue[offset].id)) return
+
+          // Reuse the active iframe. A YouTube run can advance inside the player,
+          // without a fresh iframe or a new play command when the next video starts.
+          const sameTrack = loaded[index]?.id === entry.id
+          const position = sameTrack ? player.getCurrentTime() : start
+          const shouldPlay = sameTrack ? playing : auto
+          cancelAdvanceTimer()
+          cancelPlaybackAttempt()
+          loaded = queue
+          index = 0
+          if (queue.length > 1) {
+            const ids = queue.map(item => item.song.id)
+            if (shouldPlay) playWithFallback(() => player.loadPlaylist(ids, 0, position))
+            else player.cuePlaylist(ids, 0, position)
+          } else {
+            const args = { videoId: entry.song.id, startSeconds: position }
+            if (shouldPlay) playWithFallback(() => player.loadVideoById(args))
+            else player.cueVideoById(args)
+          }
+        }
+        function syncPlayingIndex() {
+          if (!latest.current.active || loaded.length < 2) return
+          const ids = player.getPlaylist()
+          if (!ids?.length || ids.some((id, offset) => id !== loaded[offset]?.song.id)) return
+          const nextIndex = player.getPlaylistIndex()
+          const track = loaded[nextIndex]
+          if (!track || nextIndex === index) return
+          cancelAdvanceTimer()
+          index = nextIndex
+          latest.current.onYouTubeTrack(track.id)
+        }
+
         const player = new window.YT!.Player(mount, {
           host: 'https://www.youtube-nocookie.com',
           width: '100%', height: '100%',
           playerVars: { origin: location.origin, playsinline: 1, autoplay: 0 },
           events: {
             onReady({ target }) {
-              const args = { videoId: song.id, startSeconds: start }
               if (disposed) return
-              const controls = {
-                play() {
-                  playWithFallback(() => {
-                    if (!waiting) { waiting = 1; target.loadVideoById(args) }
-                    else target.playVideo()
-                  })
-                },
+              youtubeSync.current = syncYouTube
+              markReady({
+                play: () => playWithFallback(() => target.playVideo()),
                 pause() {
                   pausedByUser = true
+                  playing = false
+                  cancelAdvanceTimer()
                   cancelPlaybackAttempt()
                   target.pauseVideo()
                 },
-                seek(seconds: number) { target.seekTo(seconds, true) },
-                volume(value: number) { target.setVolume(value) },
-              }
-              if (!latest.current.auto) { waiting = 1; target.cueVideoById(args) }
-              markReady(controls)
+                seek(seconds) { target.seekTo(seconds, true) },
+                volume(value) { target.setVolume(value) },
+              }, false)
+              syncYouTube()
             },
             onStateChange({ data }) {
               if (disposed) return
+              if (!latest.current.active) {
+                if (data === 1) player.pauseVideo()
+                return
+              }
               if (data === 1) {
+                cancelAdvanceTimer()
                 cancelPlaybackAttempt()
+                syncPlayingIndex()
+                playing = true
                 report('playing')
               }
               if (data === 2 && !retryWhenVisible) {
                 cancelPlaybackAttempt()
+                playing = false
                 if (ready) time(player.getCurrentTime(), player.getDuration())
                 report('paused')
               }
               if (data === 0) {
+                playing = false
                 cancelPlaybackAttempt()
-                report('ended')
+                cancelAdvanceTimer()
+                if (index + 1 < loaded.length) {
+                  // YouTube usually advances immediately. Fall back to the app
+                  // queue if the native playlist stops on an intermediate video.
+                  advanceTimer = setTimeout(() => report('ended'), 8000)
+                } else report('ended')
               }
             },
             onError() {
+              cancelAdvanceTimer()
               cancelPlaybackAttempt()
+              syncPlayingIndex()
               report('error')
             },
-            onAutoplayBlocked: playbackBlocked,
+            onAutoplayBlocked() {
+              syncPlayingIndex()
+              if (advanceTimer) {
+                cancelAdvanceTimer()
+                report('ended')
+              } else playbackBlocked()
+            },
           },
         })
         const interval = window.setInterval(() => {
-          if (!ready) return
+          if (!ready || !latest.current.active) return
           const duration = player.getDuration()
           if (duration > 0) time(player.getCurrentTime(), duration)
         }, 350)
         dispose = () => {
+          youtubeSync.current = () => {}
+          cancelAdvanceTimer()
           window.clearInterval(interval)
           player.destroy()
         }
@@ -160,6 +243,7 @@ export function SourcePlayer(props: Props) {
         })
         widget.bind(events.PLAY, () => {
           cancelPlaybackAttempt()
+          if (!latest.current.active) { widget.pause(); return }
           if (first && seek > 0) widget.seekTo(seek * 1000)
           first = false
           report('playing')
@@ -169,11 +253,11 @@ export function SourcePlayer(props: Props) {
           if (retryWhenVisible) return
           cancelPlaybackAttempt()
           report('paused')
-          widget.getPosition(ms => { if (!disposed && !first) latest.current.onSeek(ms / 1000) })
+          widget.getPosition(ms => { if (!disposed && latest.current.active && !first) latest.current.onSeek(ms / 1000) })
         })
         widget.bind(events.PLAY_PROGRESS, data => time(data.currentPosition / 1000))
         if (events.SEEK) widget.bind(events.SEEK, data => {
-          if (!disposed && Number.isFinite(data.currentPosition)) latest.current.onSeek(data.currentPosition / 1000)
+          if (!disposed && latest.current.active && Number.isFinite(data.currentPosition)) latest.current.onSeek(data.currentPosition / 1000)
         })
         widget.bind(events.FINISH, () => report('ended'))
         widget.bind(events.ERROR, () => { cancelPlaybackAttempt(); report('error') })
@@ -188,11 +272,31 @@ export function SourcePlayer(props: Props) {
       document.removeEventListener('visibilitychange', retryAfterTabChange)
       clearTimeout(timeout)
       cancelPlaybackAttempt()
-      latest.current.adapter.current = null
+      if (latest.current.adapter.current === ownAdapter.current) latest.current.adapter.current = null
+      ownAdapter.current = null
+      preloadFailed.current = false
       dispose()
       node.replaceChildren()
     }
-  }, [entry.id, entry.song])
-  useEffect(() => { props.adapter.current?.volume(props.volume) }, [props.volume, props.adapter])
+  }, [sourceKey])
+  useEffect(() => { youtubeSync.current() }, [entry.id, youtubeQueueKey])
+  useEffect(() => {
+    const previous = wasActive.current
+    wasActive.current = props.active
+    const controls = ownAdapter.current
+    if (!props.active) {
+      if (props.adapter.current === controls) props.adapter.current = null
+      return
+    }
+    if (previous) return
+    if (!controls) {
+      if (preloadFailed.current) latest.current.onStatus('error')
+      return
+    }
+    props.adapter.current = controls
+    latest.current.onStatus('ready')
+    if (latest.current.auto) controls.play()
+  }, [props.active, props.adapter])
+  useEffect(() => { ownAdapter.current?.volume(props.volume) }, [props.volume])
   return <div ref={host} className={'source-frame ' + entry.song.source} />
 }

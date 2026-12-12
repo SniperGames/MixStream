@@ -25,6 +25,10 @@ export interface SoundWidget {
 export interface YtPlayer {
   playVideo(): void; pauseVideo(): void; cueVideoById(args: { videoId: string; startSeconds: number }): void
   loadVideoById(args: { videoId: string; startSeconds: number }): void
+  cuePlaylist(videoIds: string[], index: number, startSeconds: number): void
+  loadPlaylist(videoIds: string[], index: number, startSeconds: number): void
+  getPlaylist(): string[] | undefined
+  getPlaylistIndex(): number
   seekTo(seconds: number, allowSeekAhead: boolean): void; setVolume(volume: number): void
   getCurrentTime(): number; getDuration(): number; destroy(): void
 }

@@ -196,10 +196,34 @@ test('plays across providers and restores a reordered account queue in a second 
               this.element = element;
               this.events = configuration.events;
               this.time = 0;
+              this.ids = [];
+              this.index = 0;
+              this.loads = 0;
+              this.finish = () => {
+                this.events.onStateChange({ data: 0 });
+                if (this.index + 1 >= this.ids.length) return;
+                this.index++;
+                this.time = 0;
+                this.events.onStateChange({ data: 1 });
+              };
+              window.addEventListener('mixstream-fixture-video-finished', this.finish);
               setTimeout(() => this.events.onReady({ target: this }), 30);
             }
-            cueVideoById(args) { this.time = args.startSeconds; }
-            loadVideoById(args) { this.time = args.startSeconds; this.playVideo(); }
+            cueVideoById(args) {
+              this.ids = [];
+              this.time = args.startSeconds;
+              this.element.dataset.loads = String(++this.loads);
+            }
+            loadVideoById(args) { this.cueVideoById(args); this.playVideo(); }
+            cuePlaylist(ids, index, startSeconds) {
+              this.time = startSeconds;
+              this.ids = ids;
+              this.index = index;
+              this.element.dataset.loads = String(++this.loads);
+            }
+            loadPlaylist(ids, index, startSeconds) { this.cuePlaylist(ids, index, startSeconds); this.playVideo(); }
+            getPlaylist() { return this.ids; }
+            getPlaylistIndex() { return this.index; }
             playVideo() {
               if (document.hidden && blockNextHiddenPlay) {
                 blockNextHiddenPlay = false;
@@ -213,7 +237,10 @@ test('plays across providers and restores a reordered account queue in a second 
             getCurrentTime() { return this.time; }
             getDuration() { return 300; }
             seekTo(seconds) { this.time = seconds; }
-            destroy() { this.element.remove(); }
+            destroy() {
+              window.removeEventListener('mixstream-fixture-video-finished', this.finish);
+              this.element.remove();
+            }
           }}
         `,
       }))
@@ -248,6 +275,17 @@ test('plays across providers and restores a reordered account queue in a second 
     await switchTab(desktop, true)
     await switchTab(desktop, false)
     await expect(pause).toBeHidden()
+    await desktop.getByRole('contentinfo').getByRole('button', { name: 'Odtwórz', exact: true }).click()
+    await expect(pause).toBeVisible()
+    const frame = desktop.locator('.source-frame.youtube > div')
+    const nativeLoads = await frame.getAttribute('data-loads')
+    await switchTab(desktop, true)
+    await desktop.evaluate(() => window.dispatchEvent(new Event('mixstream-fixture-video-finished')))
+    await expect(desktop.locator('.player-song strong')).toHaveText('Video B')
+    await expect(pause).toBeVisible()
+    await expect(frame).toHaveAttribute('data-loads', nativeLoads!)
+    await switchTab(desktop, false)
+    await desktop.getByRole('main').getByRole('button', { name: 'Video A Producer', exact: true }).click()
     await desktop.getByRole('button', { name: 'Kolejka odtwarzania', exact: true }).click()
     const queue = desktop.getByRole('region', { name: 'Kolejka odtwarzania' })
     const sound = queue.locator('.queue-row').filter({ hasText: 'Test 001' })
@@ -262,17 +300,23 @@ test('plays across providers and restores a reordered account queue in a second 
     await mobile.setViewportSize({ width: 390, height: 844 })
     await mobile.getByRole('button', { name: 'Kolejka odtwarzania', exact: true }).click()
     const synced = mobile.getByRole('region', { name: 'Kolejka odtwarzania' })
-    await expect(synced.locator('.queue-row strong')).toHaveText(['Video A', 'Test 001', 'Video B'])
+    await expect(synced.locator('.queue-row strong')).toHaveText(['Video A', 'Video B', 'Video A', 'Test 001', 'Video B'])
     await expect(mobile.locator('.timeline time').first()).toHaveText('2:37')
     const mobilePause = mobile.getByRole('button', { name: 'Wstrzymaj', exact: true })
     await mobile.getByRole('contentinfo').getByRole('button', { name: 'Odtwórz', exact: true }).click()
     await expect(mobilePause).toBeVisible()
+    const preparedYouTube = mobile.locator('.source-frame.youtube > div')
+    await expect(preparedYouTube).toHaveAttribute('data-loads', '1')
+    await expect(preparedYouTube).toBeHidden()
+    await preparedYouTube.evaluate(element => element.setAttribute('data-fixture-prepared', 'true'))
     const finishSound = () => mobile.evaluate(() => window.dispatchEvent(new Event('mixstream-fixture-sound-finished')))
     await switchTab(mobile, true)
     await finishSound()
     await expect(synced.locator('.current strong')).toHaveText('Video B')
     await expect(mobile.locator('.source-frame.youtube')).toBeVisible()
     await expect(mobilePause).toBeVisible()
+    await expect(preparedYouTube).toHaveAttribute('data-fixture-prepared', 'true')
+    await expect(preparedYouTube).toHaveAttribute('data-loads', '1')
 
     await mobile.getByRole('button', { name: 'Poprzedni utwór', exact: true }).click()
     await expect(synced.locator('.current strong')).toHaveText('Test 001')
