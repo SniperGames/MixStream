@@ -1,0 +1,7 @@
+project_id = "mixstream"
+
+[functions.music]
+verify_jwt = false
+
+[functions.delete-account]
+verify_jwt = false
