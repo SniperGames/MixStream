@@ -6,7 +6,7 @@ const rows = Array.from({ length: 114 }, (_, index) => ({
   permalink_url: 'https://soundcloud.com/mixstream-test/track-' + (index + 1),
 }))
 
-async function fakeSource(page: Page) {
+async function fakeSource(page: Page, sparse = false) {
   await page.route('https://w.soundcloud.com/player/?**', route =>
     route.fulfill({ contentType: 'text/html', body: '<title>SoundCloud test embed</title>' }))
   await page.route('https://w.soundcloud.com/player/api.js', route => route.fulfill({
@@ -18,7 +18,10 @@ async function fakeSource(page: Page) {
       function widget(frame) {
         const callbacks = {};
         const url = new URL(frame.src).searchParams.get('url');
-        const items = url.includes('/sets/') ? rows : rows.filter(row => row.permalink_url === url);
+        const isPlaylist = url.includes('/sets/');
+        const trackId = url.startsWith('https://api.soundcloud.com/tracks/') ? url.split('/').at(-1) : null;
+        const full = isPlaylist ? rows : rows.filter(row => trackId ? String(row.id) === trackId : row.permalink_url === url);
+        const items = isPlaylist && ${sparse} ? full.map((row, index) => index < 2 ? row : { id: row.id, policy: 'ALLOW' }) : full;
         let position = 0;
         const instance = {
           bind(name, next) { callbacks[name] = next; if (name === 'READY') setTimeout(next, 20); },
@@ -42,7 +45,7 @@ async function fakeSource(page: Page) {
 }
 
 test('imports 114 ordered entries and keeps playlist independent from queue changes and reload', async ({ page }) => {
-  await fakeSource(page)
+  await fakeSource(page, true)
   await page.goto('/')
   await page.getByRole('button', { name: 'Importuj playlistę', exact: true }).click()
   const dialog = page.getByRole('dialog')

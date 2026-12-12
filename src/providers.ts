@@ -8,7 +8,7 @@ type Page = { items?: SongInfo[]; playlist?: string; skipped?: number; next?: st
 export type SoundRow = {
   urn?: string; id?: number | string; title?: string; user?: { username?: string; avatar_url?: string }
   duration?: number; full_duration?: number; permalink_url?: string; artwork_url?: string
-  policy?: string; access?: string; track_count?: number
+  policy?: string; access?: string; playable?: boolean; track_count?: number
 }
 export interface SoundWidget {
   bind(event: string, callback: (data: { currentPosition: number }) => void): void
@@ -77,24 +77,29 @@ export function soundFrame(url: string, autoplay = false) {
   })
 }
 
+function soundId(row: SoundRow | null) {
+  const id = String(row?.urn ?? row?.id ?? '').split(':').at(-1)
+  return id && /^[0-9]{1,24}$/.test(id) ? id : null
+}
+
 export function soundInfo(row: SoundRow | null, origin?: string): SongInfo | null {
   if (!row) return null
   const parsed = row.permalink_url ? parseSource(row.permalink_url) : null
-  const rawId = String(row.urn ?? row.id ?? '').split(':').at(-1)
-  if (!/^[0-9]{1,24}$/.test(rawId ?? '') || !row.title || parsed?.source !== 'soundcloud') return null
+  const rawId = soundId(row)
+  if (!rawId || !row.title || parsed?.source !== 'soundcloud') return null
   return {
     song: { source: 'soundcloud', id: 'soundcloud:tracks:' + rawId, url: parsed.url, origin },
     metadata: {
       title: row.title, artist: row.user?.username ?? '',
       image: coverUrl(row.artwork_url ?? row.user?.avatar_url),
       duration: Number(row.duration ?? 0) / 1000,
-      status: row.policy === 'BLOCK' || row.access === 'blocked' ? 'unavailable' :
+      status: row.policy === 'BLOCK' || row.access === 'blocked' || row.playable === false ? 'unavailable' :
         row.policy === 'SNIP' || row.access === 'preview' ? 'preview' : 'ok',
     },
   }
 }
 
-async function widgetImport(url: string, host: HTMLElement, signal?: AbortSignal) {
+async function readSoundWidget(url: string, host: HTMLElement, signal?: AbortSignal, single = false) {
   await loadSoundCloud()
   signal?.throwIfAborted()
   const frame = document.createElement('iframe')
@@ -102,13 +107,16 @@ async function widgetImport(url: string, host: HTMLElement, signal?: AbortSignal
   frame.title = 'SoundCloud'
   frame.width = '100%'
   frame.height = '166'
-  frame.allow = 'autoplay'
+  if (single) {
+    frame.hidden = true
+    frame.inert = true
+  }
   host.append(frame)
   const widget = window.SC!.Widget(frame)
   const events = window.SC!.Widget.Events
   try {
-    const rows = await new Promise<SoundRow[]>((resolve, reject) => {
-      const finish = (data?: SoundRow[], error?: Error) => {
+    return await new Promise<(SoundRow | null)[]>((resolve, reject) => {
+      const finish = (data?: (SoundRow | null)[], error?: Error) => {
         clearTimeout(timeout)
         signal?.removeEventListener('abort', aborted)
         error ? reject(error) : resolve(data ?? [])
@@ -117,17 +125,51 @@ async function widgetImport(url: string, host: HTMLElement, signal?: AbortSignal
       const timeout = setTimeout(() => finish(undefined, new ServiceError('embed')), 15000)
       signal?.addEventListener('abort', aborted, { once: true })
       widget.bind(events.ERROR, () => finish(undefined, new ServiceError('unavailable')))
-      widget.bind(events.READY, () => widget.getSounds(data => finish(Array.isArray(data) ? data : [])))
+      widget.bind(events.READY, () => {
+        if (single) widget.getCurrentSound(data => finish(data ? [data] : []))
+        else widget.getSounds(data => finish(Array.isArray(data) ? data : []))
+      })
     })
-    const items = rows.flatMap(row => soundInfo(row, url) ?? [])
-    if (!rows.length) throw new ServiceError('unavailable')
-    const total = Math.max(rows.length, ...rows.map(row => row?.track_count ?? 0))
-    return { items, skipped: total - items.length, widget: true }
   } finally {
     widget.unbind(events.READY)
     widget.unbind(events.ERROR)
     frame.remove()
   }
+}
+
+async function widgetImport(url: string, host: HTMLElement, progress: Progress, signal?: AbortSignal) {
+  const rows = await readSoundWidget(url, host, signal)
+  if (!rows.length) throw new ServiceError('unavailable')
+  const total = Math.max(rows.length, ...rows.map(row => row?.track_count ?? 0))
+  const resolved = rows.map(row => soundInfo(row, url))
+  const pending = rows.flatMap((row, index) => {
+    const id = soundId(row)
+    if (!id || resolved[index] || row?.playable === false || row?.policy === 'BLOCK' || row?.access === 'blocked') return []
+    return [{ id, index }]
+  })
+
+  // Playlist widgets can expose only a track ID for entries outside their initial page.
+  // Read each public track through the documented single-track widget with autoplay disabled.
+  let checked = rows.length - pending.length
+  let cursor = 0
+  progress(checked, total)
+  async function loadMissing() {
+    while (cursor < pending.length) {
+      signal?.throwIfAborted()
+      const { id, index } = pending[cursor++]
+      try {
+        const [row] = await readSoundWidget('https://api.soundcloud.com/tracks/' + id, host, signal, true)
+        const item = soundInfo(row ?? null, url)
+        if (item?.song.id === 'soundcloud:tracks:' + id) resolved[index] = item
+      } catch {
+        signal?.throwIfAborted()
+      }
+      progress(++checked, total)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, pending.length) }, loadMissing))
+  const items = resolved.filter(item => item !== null)
+  return { items, skipped: total - items.length, widget: true }
 }
 
 const api = (body: Record<string, unknown>, signal?: AbortSignal) => cloudRequest<Page>('music', body, signal)
@@ -138,7 +180,7 @@ export async function importSource(value: string, host: HTMLElement, caps: Capab
   if (parsed.source === 'soundcloud') {
     const link = new URL(parsed.url)
     if (link.searchParams.has('secret_token') || /\/s-[\w-]+/.test(link.pathname)) throw new ServiceError('privateSound')
-    if (!caps.sound) return widgetImport(parsed.url, host, signal)
+    if (!caps.sound) return widgetImport(parsed.url, host, progress, signal)
     try {
       const resolved = await api({ action: 'soundResolve', url: parsed.url }, signal)
       if (!resolved.playlist) return { items: resolved.items ?? [], skipped: 0 }
@@ -146,7 +188,7 @@ export async function importSource(value: string, host: HTMLElement, caps: Capab
       return { ...result, items: result.items.map(item => ({ ...item, song: { ...item.song, origin: parsed.url } })) }
     } catch (error) {
       if (signal?.aborted || (error instanceof ServiceError && error.code === 'quota')) throw error
-      return widgetImport(parsed.url, host, signal)
+      return widgetImport(parsed.url, host, progress, signal)
     }
   }
   if (!caps.youtube) throw new ServiceError('youtubeConfig')
