@@ -244,19 +244,6 @@ export function normalizeState(raw: unknown): MusicState {
         for (const key of list(source.seen)) if (typeof key === 'string' && key.length <= 2048) seen.add(key)
         imported.set(url, seen)
       }
-      if (!Array.isArray(row.imports)) {
-        const origins = new Map<string, string[]>()
-        for (const { song } of tracks) {
-          const url = song.origin && playlistSource(song.origin)
-          if (!url) continue
-          const keys = origins.get(url) ?? []
-          keys.push(songKey(song))
-          origins.set(url, keys)
-        }
-        for (const [url, keys] of origins) {
-          if (keys.length > 1) imported.set(url, new Set(keys))
-        }
-      }
       const imports = [...imported].map(([url, seen]) => ({ url, seen: [...seen] }))
       return { id: str(row.id, 100), name: str(row.name, 120), description: str(row.description, 1200),
         cover: coverUrl(row.cover), tracks, imports }
