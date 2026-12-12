@@ -63,16 +63,10 @@ export function SourcePlayer(props: Props) {
         if (disposed) return
         const mount = document.createElement('div')
         node.append(mount)
-        let wantsPlayback = false
-        let pausedForVisibility = false
+        let startWhenVisible = false
         let controls: Adapter | undefined
-        function applyVisibility() {
-          if (disposed || !ready || !wantsPlayback) return
-          if (document.hidden) {
-            pausedForVisibility = true
-            cancelAutoplayTimer()
-            if (waiting) player.pauseVideo()
-          } else if (pausedForVisibility) controls?.play()
+        function startDeferredPlayback() {
+          if (!document.hidden && startWhenVisible) controls?.play()
         }
         const player = new window.YT!.Player(mount, {
           host: 'https://www.youtube-nocookie.com',
@@ -84,11 +78,8 @@ export function SourcePlayer(props: Props) {
               if (disposed) return
               controls = {
                 play() {
-                  wantsPlayback = true
-                  if (document.hidden) {
-                    pausedForVisibility = true
-                    return
-                  }
+                  startWhenVisible = document.hidden
+                  if (startWhenVisible) return
                   playWithFallback(() => {
                     if (!waiting) { waiting = 1; target.loadVideoById(args) }
                     else target.playVideo()
@@ -96,8 +87,7 @@ export function SourcePlayer(props: Props) {
                 },
                 pause() {
                   pausedByUser = true
-                  wantsPlayback = false
-                  pausedForVisibility = false
+                  startWhenVisible = false
                   cancelAutoplayTimer()
                   target.pauseVideo()
                 },
@@ -111,35 +101,28 @@ export function SourcePlayer(props: Props) {
               if (disposed) return
               if (data === 1) {
                 cancelAutoplayTimer()
-                wantsPlayback = true
-                if (document.hidden) { applyVisibility(); return }
-                pausedForVisibility = false
+                startWhenVisible = false
                 report('playing')
               }
               if (data === 2) {
-                if (!pausedForVisibility || document.hidden) cancelAutoplayTimer()
-                if (!pausedForVisibility) wantsPlayback = false
+                cancelAutoplayTimer()
                 if (ready) time(player.getCurrentTime(), player.getDuration())
                 report('paused')
               }
               if (data === 0) {
-                wantsPlayback = false
-                pausedForVisibility = false
+                startWhenVisible = false
                 cancelAutoplayTimer()
                 report('ended')
               }
             },
             onError() {
-              wantsPlayback = false
-              pausedForVisibility = false
+              startWhenVisible = false
               cancelAutoplayTimer()
               report('error')
             },
             onAutoplayBlocked() {
               cancelAutoplayTimer()
-              if (document.hidden) return
-              wantsPlayback = false
-              pausedForVisibility = false
+              startWhenVisible = false
               report('blocked')
             },
           },
@@ -149,9 +132,9 @@ export function SourcePlayer(props: Props) {
           const duration = player.getDuration()
           if (duration > 0) time(player.getCurrentTime(), duration)
         }, 350)
-        document.addEventListener('visibilitychange', applyVisibility)
+        document.addEventListener('visibilitychange', startDeferredPlayback)
         dispose = () => {
-          document.removeEventListener('visibilitychange', applyVisibility)
+          document.removeEventListener('visibilitychange', startDeferredPlayback)
           window.clearInterval(interval)
           player.destroy()
         }

@@ -226,7 +226,7 @@ test('plays across providers and restores a reordered account queue in a second 
     await expect(pause).toBeVisible()
     await desktop.getByRole('slider', { name: 'Pozycja odtwarzania' }).fill('107')
     await switchTab(desktop, true)
-    await expect(pause).toBeHidden()
+    await expect(pause).toBeVisible()
     await switchTab(desktop, false)
     await expect(pause).toBeVisible()
     await expect(desktop.locator('.timeline time').first()).toHaveText('1:47')
