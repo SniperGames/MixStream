@@ -1,13 +1,13 @@
 import {
   Activity, ArrowDownToLine, ArrowLeft, ChevronDown, ChevronUp, CircleHelp, Clock3, ExternalLink, Headphones,
   House, LibraryBig, ListEnd, ListMusic, ListPlus, LockKeyhole, Music2, PanelRightOpen, Pause, Pencil, Play, Plus,
-  Repeat, Repeat1, Search, Settings2, Shuffle, SkipBack, SkipForward, Trash2, Upload, Volume2, VolumeX, WandSparkles,
+  RefreshCw, Repeat, Repeat1, Search, Settings2, Shuffle, SkipBack, SkipForward, Trash2, Upload, Volume2, VolumeX, WandSparkles,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { cloud, cloudRequest, forget, ServiceError, useAccount, useMusic } from './cloud'
 import {
-  coverUrl, formatTime, initial, jumpNext, jumpPrevious, makeEntry, makePlaylist, move, normalizeState,
-  queueSong, selectQueue, setShuffle, songKey, startPlaylist, type Entry, type Metadata, type Playlist,
+  appendPlaylistUpdates, coverUrl, formatTime, initial, jumpNext, jumpPrevious, makeEntry, makePlaylist, move, normalizeState,
+  queueSong, recordPlaylistImport, selectQueue, setShuffle, songKey, startPlaylist, type Entry, type Metadata, type Playlist,
   type QueueEntry, type Session, type Settings, type Song, type SongInfo,
 } from './model'
 import { type Capabilities, importSource, refreshMetadata, similar } from './providers'
@@ -22,6 +22,7 @@ type Modal = { type: 'playlist'; playlist?: Playlist } |
   { type: 'delete'; playlist?: Playlist; local?: boolean }
 type PlayerStatus = 'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'blocked' | 'ended' | 'error'
 const noCapabilities: Capabilities = { youtube: false, sound: false }
+const playlistRefreshInterval = 15 * 60 * 1000
 
 export default function App() {
   const { account, ready } = useAccount()
@@ -55,6 +56,9 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   const [expanded, setExpanded] = useState(false)
   const [caps, setCaps] = useState(noCapabilities)
   const [metadata, setMetadata] = useState<Record<string, Metadata>>({})
+  const [refreshing, setRefreshing] = useState<string[]>([])
+  const refreshRequests = useRef(new Map<string, AbortController>())
+  const lastChecks = useRef(new Map<string, number>())
   const [notice, setNotice] = useState('')
   const [errorNotice, setErrorNotice] = useState(false)
   const [playerStatus, setPlayerStatus] = useState<PlayerStatus>('idle')
@@ -154,7 +158,6 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     const timer = setInterval(() => { if (active) save() }, 5000)
     const visibility = () => {
       if (document.visibilityState !== 'hidden') return
-      if (last.current.session.current?.song.source === 'youtube') adapter.current?.pause()
       save()
     }
     window.addEventListener('pagehide', save)
@@ -307,8 +310,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     })
     register('play', () => adapter.current?.play())
     register('pause', () => adapter.current?.pause())
-    register('nexttrack', () => { if (!document.hidden) void mediaControls.current.next('manual') })
-    register('previoustrack', () => { if (!document.hidden) mediaControls.current.previous() })
+    register('nexttrack', () => void mediaControls.current.next('manual'))
+    register('previoustrack', () => mediaControls.current.previous())
     register('seekto', detail => { if (typeof detail.seekTime === 'number') mediaControls.current.seek(detail.seekTime) })
     return () => {
       media.metadata = null
@@ -321,6 +324,72 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     }
   }, [current?.song.source, active, sourceOpen])
 
+  async function refreshPlaylist(id: string, manual = false) {
+    const list = stateRef.current.playlists.find(item => item.id === id)
+    if (!list?.imports?.length || !soundHost.current || refreshRequests.current.has(id)) return
+    const sources = list.imports.filter(source =>
+      (caps.youtube || !source.url.startsWith('https://www.youtube.com/')) &&
+      (manual || Date.now() - (lastChecks.current.get(id + source.url) ?? 0) >= playlistRefreshInterval),
+    )
+    if (!sources.length) {
+      if (manual) notify(message(new ServiceError('youtubeConfig'), t), true)
+      return
+    }
+    const controller = new AbortController()
+    const { signal } = controller
+    refreshRequests.current.set(id, controller)
+    setRefreshing(ids => [...ids, id])
+    let added = 0
+    let failures = 0
+    try {
+      for (const source of sources) {
+        if (signal.aborted) return
+        lastChecks.current.set(id + source.url, Date.now())
+        try {
+          const result = await importSource(source.url, soundHost.current, caps, () => {}, signal, new Set(source.seen))
+          if (signal.aborted) return
+          const items = result.items.filter(item => item.metadata.status !== 'unavailable')
+          publish(items)
+          update(previous => {
+            const before = previous.playlists.find(item => item.id === id)
+            if (!before) return previous
+            const after = appendPlaylistUpdates(before, source.url, items.map(item => item.song))
+            if (after === before) return previous
+            added += after.tracks.length - before.tracks.length
+            return { ...previous, playlists: previous.playlists.map(item => item === before ? after : item) }
+          })
+        } catch { failures++ }
+      }
+      if (!signal.aborted && (manual || added)) {
+        const summary = added ? t('Dodano nowe utwory: ', 'New tracks added: ') + added :
+          t('Brak nowych utworów.', 'No new tracks.')
+        notify(failures ? (added ? summary + '. ' : '') +
+          t('Nie udało się sprawdzić wszystkich źródeł.', 'Some sources could not be checked.') : summary, failures > 0)
+      }
+    } finally {
+      refreshRequests.current.delete(id)
+      if (!signal.aborted) setRefreshing(ids => ids.filter(item => item !== id))
+    }
+  }
+
+  const checkPlaylist = useRef(refreshPlaylist)
+  checkPlaylist.current = refreshPlaylist
+  useEffect(() => {
+    if (page !== 'playlist' || !selected) return
+    const check = () => { if (!document.hidden) void checkPlaylist.current(selected) }
+    check()
+    const timer = setInterval(check, playlistRefreshInterval)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [page, selected, caps])
+
+  useEffect(() => () => {
+    for (const request of refreshRequests.current.values()) request.abort()
+  }, [])
+
   function savePlaylist(list: Playlist) {
     update(previous => ({
       ...previous,
@@ -331,7 +400,9 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   function modifyPlaylist(id: string, change: (value: Playlist) => Playlist) {
     update(previous => ({ ...previous, playlists: previous.playlists.map(list => list.id === id ? change(list) : list) }))
   }
-  function addImported(items: SongInfo[], destination: string | undefined, toQueue: boolean, keepDuplicates: boolean) {
+  function addImported(
+    items: SongInfo[], destination: string | undefined, toQueue: boolean, keepDuplicates: boolean, playlistUrl?: string,
+  ) {
     publish(items)
     const incoming = items.map(item => makeEntry(item.song))
     if (!incoming.length) return 0
@@ -345,7 +416,9 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     }
     const list = stateRef.current.playlists.find(item => item.id === destination) ?? makePlaylist(t('Moja playlista','My playlist'))
     const added = deduplicate(incoming, new Set(list.tracks.map(entry => songKey(entry.song))), keepDuplicates)
-    savePlaylist({ ...list, tracks: [...list.tracks, ...added] })
+    const updated = { ...list, tracks: [...list.tracks, ...added] }
+    if (playlistUrl) lastChecks.current.set(list.id + playlistUrl, Date.now())
+    savePlaylist(playlistUrl ? recordPlaylistImport(updated, playlistUrl, items.map(item => songKey(item.song))) : updated)
     go('playlist', list.id)
     return added.length
   }
@@ -521,6 +594,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
         activeEntry={current?.playlistEntryId} info={info}
         color={settings.language} play={id => playFrom(playlist, id)}
         shuffle={() => playFrom(playlist, undefined, true)} importList={() => openImport(playlist.id)}
+        refresh={() => void refreshPlaylist(playlist.id, true)} refreshing={refreshing.includes(playlist.id)}
         edit={() => setModal({ type: 'playlist', playlist })} removeList={() => setModal({ type: 'delete', playlist })}
         queueTrack={queueTrack} transfer={(entry, shouldMove) =>
           setModal({ type: 'transfer', song: entry.song, playlist, entry, move: shouldMove })}
@@ -689,7 +763,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
         savePlaylist(list); go('playlist',list.id); setModal(undefined)
       }} />}
     {modal?.type === 'import' && <ImportDialog caps={caps} t={t} destination={modal.destination} queue={modal.queue} close={() => setModal(undefined)}
-      apply={(items, keep) => addImported(items, modal.destination, !!modal.queue, keep)} />}
+      apply={(items, keep, url) => addImported(items, modal.destination, !!modal.queue, keep, url)} />}
     {modal?.type === 'transfer' && <TransferDialog t={t} song={modal.song} info={info(modal.song)}
       lists={playlists.filter(list => !modal.move || list.id !== modal.playlist?.id)} close={() => setModal(undefined)}
       move={modal.move} submit={id => transfer(modal.song, id, modal.playlist, modal.move ? modal.entry : undefined)} />}
@@ -721,11 +795,11 @@ function trackCount(value: number, language: Settings['language']) {
     language === 'en' ? key === 'one' ? 'track' : 'tracks' : key === 'one' ? 'utwór' : key === 'few' ? 'utwory' : 'utworów')
 }
 
-function PlaylistView({ playlist, t, search, setSearch, activeEntry, info, color, play, shuffle, importList, edit, removeList,
+function PlaylistView({ playlist, t, search, setSearch, activeEntry, info, color, play, shuffle, importList, refresh, refreshing, edit, removeList,
   queueTrack, transfer, removeTrack, reorder }: {
   playlist: Playlist; t: Translate; search: string; setSearch(value: string): void; activeEntry?: string
   info(song: Song): Metadata | undefined; color: Settings['language']; play(id?: string): void; shuffle(): void; importList(): void
-  edit(): void; removeList(): void; queueTrack(song: Song, next?: boolean): void
+  refresh(): void; refreshing: boolean; edit(): void; removeList(): void; queueTrack(song: Song, next?: boolean): void
   transfer(entry: Entry, move?: boolean): void; removeTrack(id: string): void; reorder(id: string, index: number): void
 }) {
   const total = playlist.tracks.reduce((acc, entry) => acc + (info(entry.song)?.duration ?? 0), 0)
@@ -745,6 +819,9 @@ function PlaylistView({ playlist, t, search, setSearch, activeEntry, info, color
         <div className="button-row">
           <button className="button primary" disabled={!playlist.tracks.length} onClick={() => play()}><Play size={17} fill="currentColor" />{t('Odtwórz','Play')}</button>
           <button className="button subtle" disabled={!playlist.tracks.length} onClick={shuffle}><Shuffle size={17} />{t('Losowo','Shuffle')}</button>
+          {!!playlist.imports?.length && <IconButton
+            label={refreshing ? t('Sprawdzam źródła', 'Checking sources') : t('Odśwież ze źródeł', 'Refresh from sources')}
+            disabled={refreshing} onClick={refresh}><RefreshCw size={17} /></IconButton>}
           <Menu label={t('Opcje playlisty','Playlist options')} align="left" items={[
             { label: t('Edytuj playlistę','Edit playlist'), action: edit, icon: <Pencil size={16} /> },
             { label: t('Usuń playlistę','Delete playlist'), action: removeList, icon: <Trash2 size={16} /> },
@@ -804,7 +881,7 @@ function PlaylistDialog({ t, playlist, close, save }: {
 }
 
 function ImportDialog({ t, close, caps, destination, queue, apply }: {
-  t: Translate; close(): void; caps: Capabilities; destination?: string; queue?: boolean; apply(items: SongInfo[], keep: boolean): number
+  t: Translate; close(): void; caps: Capabilities; destination?: string; queue?: boolean; apply(items: SongInfo[], keep: boolean, playlistUrl?: string): number
 }) {
   const [link, setLink] = useState('')
   const [keep, setKeep] = useState(false)
@@ -824,12 +901,12 @@ function ImportDialog({ t, close, caps, destination, queue, apply }: {
       const result = await importSource(link, host.current!, caps, (loaded, total) => setProgress({ loaded, total }), task.signal)
       if (task.signal.aborted) return
       const playable = result.items.filter(item => item.metadata.status !== 'unavailable')
-      const added = apply(playable, keep)
+      const added = apply(playable, keep, result.playlistUrl)
       const skipped = result.skipped + result.items.length - playable.length
       setSuccess(t('Dodano: ', 'Added: ') + added + '. ' +
         t('Duplikaty pominięte: ', 'Duplicates skipped: ') + (playable.length - added) + '. ' +
         t('Niedostępne lub pominięte przez źródło: ', 'Unavailable or omitted by the source: ') + skipped + '.' +
-        ('widget' in result && skipped ? t(' Pełną listę może zwrócić SoundCloud API.', ' SoundCloud API may return a complete list.') : ''))
+        (result.widget && skipped ? t(' Pełną listę może zwrócić SoundCloud API.', ' SoundCloud API may return a complete list.') : ''))
       setLink('')
     } catch (failure) {
       if (!task.signal.aborted) setError(message(failure, t))

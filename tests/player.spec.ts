@@ -6,13 +6,18 @@ const rows = Array.from({ length: 114 }, (_, index) => ({
   permalink_url: 'https://soundcloud.com/mixstream-test/track-' + (index + 1),
 }))
 
-async function fakeSource(page: Page, sparse = false) {
+async function fakeSource(page: Page, sparse = false, initialCount = rows.length) {
   await page.route('https://w.soundcloud.com/player/?**', route =>
     route.fulfill({ contentType: 'text/html', body: '<title>SoundCloud test embed</title>' }))
   await page.route('https://w.soundcloud.com/player/api.js', route => route.fulfill({
     contentType: 'application/javascript',
     body: `
       const rows = ${JSON.stringify(rows)};
+      let playlistCount = Number(sessionStorage.getItem('mixstream-fixture-count') ?? ${initialCount});
+      window.addEventListener('mixstream-test-count', event => {
+        playlistCount = event.detail;
+        sessionStorage.setItem('mixstream-fixture-count', String(playlistCount));
+      });
       const views = new WeakMap();
       const names = ['READY','ERROR','PLAY','PAUSE','PLAY_PROGRESS','SEEK','FINISH'];
       function widget(frame) {
@@ -20,7 +25,7 @@ async function fakeSource(page: Page, sparse = false) {
         const url = new URL(frame.src).searchParams.get('url');
         const isPlaylist = url.includes('/sets/');
         const trackId = url.startsWith('https://api.soundcloud.com/tracks/') ? url.split('/').at(-1) : null;
-        const full = isPlaylist ? rows : rows.filter(row => trackId ? String(row.id) === trackId : row.permalink_url === url);
+        const full = isPlaylist ? rows.slice(0, playlistCount) : rows.filter(row => trackId ? String(row.id) === trackId : row.permalink_url === url);
         const items = isPlaylist && ${sparse} ? full.map((row, index) => index < 2 ? row : { id: row.id, policy: 'ALLOW' }) : full;
         let position = 0;
         const instance = {
@@ -43,6 +48,42 @@ async function fakeSource(page: Page, sparse = false) {
     `,
   }))
 }
+
+async function switchTab(page: Page, hidden: boolean) {
+  await page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { value, configurable: true })
+    Object.defineProperty(document, 'visibilityState', { value: value ? 'hidden' : 'visible', configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+}
+
+test('updates a linked playlist without restoring deleted entries or modifying its current queue', async ({ page }) => {
+  await fakeSource(page, false, 2)
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Importuj playlistę', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('textbox').fill('https://soundcloud.com/mixstream-test/sets/long')
+  await dialog.getByRole('button', { name: 'Importuj', exact: true }).click()
+  await expect(dialog.getByRole('status')).toContainText('Dodano: 2')
+  await dialog.getByRole('button', { name: 'Zamknij', exact: true }).last().click()
+  await page.locator('.track-row').first().getByRole('button', { name: /Test 001/ }).click()
+  await expect(page.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeVisible()
+  await switchTab(page, true)
+  await expect(page.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeVisible()
+  await switchTab(page, false)
+  const removed = page.locator('.track-row').filter({ hasText: 'Test 002' })
+  await removed.getByLabel('Opcje utworu').click()
+  await removed.getByRole('button', { name: 'Usuń z playlisty', exact: true }).click()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('mixstream-test-count', { detail: 3 })))
+  await page.getByRole('button', { name: 'Odśwież ze źródeł', exact: true }).click()
+  await expect(page.locator('.track-row strong')).toHaveText(['Test 001', 'Test 003'])
+  await page.getByRole('button', { name: 'Kolejka odtwarzania', exact: true }).click()
+  await expect(page.locator('.queue-row strong')).toHaveText(['Test 001', 'Test 002'])
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('mixstream-test-count', { detail: 4 })))
+  await page.reload()
+  await page.locator('.sidebar-library').getByRole('button', { name: 'Moja playlista' }).click()
+  await expect(page.locator('.track-row strong')).toHaveText(['Test 001', 'Test 003', 'Test 004'])
+})
 
 test('imports 114 ordered entries and keeps playlist independent from queue changes and reload', async ({ page }) => {
   await fakeSource(page, true)
@@ -181,7 +222,19 @@ test('plays across providers and restores a reordered account queue in a second 
     await dialog.getByRole('button', { name: 'Zamknij', exact: true }).last().click()
     await expect(desktop.locator('.track-row strong')).toHaveText(['Video A','Video B','Test 001'])
     await desktop.getByRole('button', { name: 'Video A Producer', exact: true }).click()
-    await expect(desktop.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeVisible()
+    const pause = desktop.getByRole('button', { name: 'Wstrzymaj', exact: true })
+    await expect(pause).toBeVisible()
+    await desktop.getByRole('slider', { name: 'Pozycja odtwarzania' }).fill('107')
+    await switchTab(desktop, true)
+    await expect(pause).toBeHidden()
+    await switchTab(desktop, false)
+    await expect(pause).toBeVisible()
+    await expect(desktop.locator('.timeline time').first()).toHaveText('1:47')
+    await pause.click()
+    await expect(pause).toBeHidden()
+    await switchTab(desktop, true)
+    await switchTab(desktop, false)
+    await expect(pause).toBeHidden()
     await desktop.getByRole('button', { name: 'Kolejka odtwarzania', exact: true }).click()
     const queue = desktop.getByRole('region', { name: 'Kolejka odtwarzania' })
     const sound = queue.locator('.queue-row').filter({ hasText: 'Test 001' })
@@ -198,8 +251,12 @@ test('plays across providers and restores a reordered account queue in a second 
     const synced = mobile.getByRole('region', { name: 'Kolejka odtwarzania' })
     await expect(synced.locator('.queue-row strong')).toHaveText(['Video A', 'Test 001', 'Video B'])
     await expect(mobile.locator('.timeline time').first()).toHaveText('2:37')
+    await switchTab(mobile, true)
     await mobile.getByRole('button', { name: 'Następny utwór', exact: true }).click()
     await expect(synced.locator('.current strong')).toHaveText('Video B')
     await expect(mobile.locator('.source-frame.youtube')).toBeVisible()
+    await expect(mobile.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeHidden()
+    await switchTab(mobile, false)
+    await expect(mobile.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeVisible()
   } finally { await Promise.all(windows.map(window => window.close())) }
 })

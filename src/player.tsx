@@ -46,8 +46,8 @@ export function SourcePlayer(props: Props) {
     }
     function playWithFallback(startPlayback: () => void) {
       cancelAutoplayTimer()
-      startPlayback()
       autoplayTimer = setTimeout(() => report('blocked'), 6000)
+      startPlayback()
     }
     function markReady(adapter: Adapter) {
       ready = true
@@ -63,6 +63,17 @@ export function SourcePlayer(props: Props) {
         if (disposed) return
         const mount = document.createElement('div')
         node.append(mount)
+        let wantsPlayback = false
+        let pausedForVisibility = false
+        let controls: Adapter | undefined
+        function applyVisibility() {
+          if (disposed || !ready || !wantsPlayback) return
+          if (document.hidden) {
+            pausedForVisibility = true
+            cancelAutoplayTimer()
+            if (waiting) player.pauseVideo()
+          } else if (pausedForVisibility) controls?.play()
+        }
         const player = new window.YT!.Player(mount, {
           host: 'https://www.youtube-nocookie.com',
           width: '100%', height: '100%',
@@ -70,27 +81,67 @@ export function SourcePlayer(props: Props) {
           events: {
             onReady({ target }) {
               const args = { videoId: song.id, startSeconds: start }
-              const prepare = {
+              if (disposed) return
+              controls = {
                 play() {
+                  wantsPlayback = true
+                  if (document.hidden) {
+                    pausedForVisibility = true
+                    return
+                  }
                   playWithFallback(() => {
-                    if (waiting === 0) { waiting = 1; target.loadVideoById(args) }
+                    if (!waiting) { waiting = 1; target.loadVideoById(args) }
                     else target.playVideo()
                   })
                 },
-                pause() { pausedByUser = true; cancelAutoplayTimer(); target.pauseVideo() },
+                pause() {
+                  pausedByUser = true
+                  wantsPlayback = false
+                  pausedForVisibility = false
+                  cancelAutoplayTimer()
+                  target.pauseVideo()
+                },
                 seek(seconds: number) { target.seekTo(seconds, true) },
                 volume(value: number) { target.setVolume(value) },
               }
               if (!latest.current.auto) { waiting = 1; target.cueVideoById(args) }
-              markReady(prepare)
+              markReady(controls)
             },
             onStateChange({ data }) {
-              if (data === 1) { cancelAutoplayTimer(); report('playing') }
-              if (data === 2) { cancelAutoplayTimer(); report('paused') }
-              if (data === 0) { cancelAutoplayTimer(); report('ended') }
+              if (disposed) return
+              if (data === 1) {
+                cancelAutoplayTimer()
+                wantsPlayback = true
+                if (document.hidden) { applyVisibility(); return }
+                pausedForVisibility = false
+                report('playing')
+              }
+              if (data === 2) {
+                if (!pausedForVisibility || document.hidden) cancelAutoplayTimer()
+                if (!pausedForVisibility) wantsPlayback = false
+                if (ready) time(player.getCurrentTime(), player.getDuration())
+                report('paused')
+              }
+              if (data === 0) {
+                wantsPlayback = false
+                pausedForVisibility = false
+                cancelAutoplayTimer()
+                report('ended')
+              }
             },
-            onError() { cancelAutoplayTimer(); report('error') },
-            onAutoplayBlocked() { cancelAutoplayTimer(); report('blocked') },
+            onError() {
+              wantsPlayback = false
+              pausedForVisibility = false
+              cancelAutoplayTimer()
+              report('error')
+            },
+            onAutoplayBlocked() {
+              cancelAutoplayTimer()
+              if (document.hidden) return
+              wantsPlayback = false
+              pausedForVisibility = false
+              report('blocked')
+            },
           },
         })
         const interval = window.setInterval(() => {
@@ -98,7 +149,12 @@ export function SourcePlayer(props: Props) {
           const duration = player.getDuration()
           if (duration > 0) time(player.getCurrentTime(), duration)
         }, 350)
-        dispose = () => { window.clearInterval(interval); player.destroy() }
+        document.addEventListener('visibilitychange', applyVisibility)
+        dispose = () => {
+          document.removeEventListener('visibilitychange', applyVisibility)
+          window.clearInterval(interval)
+          player.destroy()
+        }
       }).catch(() => report('error'))
     } else {
       void loadSoundCloud().then(() => {

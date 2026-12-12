@@ -10,7 +10,10 @@ export type Metadata = {
 }
 export type SongInfo = { song: Song; metadata: Metadata }
 export type Entry = { id: string; song: Song }
-export type Playlist = { id: string; name: string; description: string; cover: string; tracks: Entry[] }
+export type PlaylistImport = { url: string; seen: string[] }
+export type Playlist = {
+  id: string; name: string; description: string; cover: string; tracks: Entry[]; imports?: PlaylistImport[]
+}
 export type QueueEntry = Entry & { playlistEntryId?: string; manual?: boolean; recommendation?: boolean }
 export type Session = {
   playlistId: string | null
@@ -39,10 +42,10 @@ export const initial = (): MusicState => ({
   settings: { language: 'pl', theme: 'dark', volume: 75, muted: false, restore: true, skip: true, autoplay: false },
 })
 
-export const songKey = (song: Song) => `${song.source}:${song.id}`
+export const songKey = (song: Pick<Song, 'source' | 'id'>) => `${song.source}:${song.id}`
 export const makeEntry = (song: Song): Entry => ({ id: crypto.randomUUID(), song })
 export const makePlaylist = (name: string, description = '', cover = ''): Playlist =>
-  ({ id: crypto.randomUUID(), name, description, cover, tracks: [] })
+  ({ id: crypto.randomUUID(), name, description, cover, tracks: [], imports: [] })
 export const queueEntry = (entry: Entry): QueueEntry =>
   ({ ...makeEntry(entry.song), playlistEntryId: entry.id })
 
@@ -155,6 +158,44 @@ export function parseSource(value: string) {
   return null
 }
 
+export function playlistSource(value: string, soundPlaylistConfirmed = false): string | undefined {
+  const source = parseSource(value)
+  if (source?.source === 'youtube' && source.type === 'playlist') {
+    return 'https://www.youtube.com/playlist?list=' + source.id
+  }
+  if (source?.source !== 'soundcloud') return
+  const url = new URL(source.url)
+  if (url.searchParams.has('secret_token') || /\/s-[\w-]+/.test(url.pathname)) return
+  if (!soundPlaylistConfirmed && !/\/sets\/[^/]+/.test(url.pathname)) return
+  return url.origin + url.pathname.replace(/\/+$/, '')
+}
+
+export function recordPlaylistImport(playlist: Playlist, url: string, keys: string[]): Playlist {
+  const imports = playlist.imports ?? []
+  const source = imports.find(item => item.url === url)
+  const seen = [...new Set([...(source?.seen ?? []), ...keys])]
+  if (source?.seen.length === seen.length) return playlist
+  return { ...playlist, imports: source ? imports.map(item => item === source ? { url, seen } : item) : [...imports, { url, seen }] }
+}
+
+export function appendPlaylistUpdates(playlist: Playlist, url: string, songs: Song[]): Playlist {
+  const source = playlist.imports?.find(item => item.url === url)
+  if (!source) return playlist
+  const seen = new Set(source.seen)
+  const existing = new Set(playlist.tracks.map(entry => songKey(entry.song)))
+  const added: Entry[] = []
+  const checked: string[] = []
+  for (const song of songs) {
+    const key = songKey(song)
+    if (seen.has(key)) continue
+    seen.add(key)
+    checked.push(key)
+    if (!existing.has(key)) added.push(makeEntry(song))
+  }
+  const updated = recordPlaylistImport(playlist, url, checked)
+  return added.length ? { ...updated, tracks: [...updated.tracks, ...added] } : updated
+}
+
 type Dict = Record<string, unknown>
 const object = (value: unknown): Dict => (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Dict
 const str = (value: unknown, max = 500) => typeof value === 'string' ? value.slice(0, max) : ''
@@ -193,8 +234,32 @@ export function normalizeState(raw: unknown): MusicState {
   return {
     playlists: list(data.playlists).map(item => {
       const row = object(item)
+      const tracks = readEntries(row.tracks)
+      const imported = new Map<string, Set<string>>()
+      for (const item of list(row.imports)) {
+        const source = object(item)
+        const url = playlistSource(str(source.url, 2048), true)
+        if (!url) continue
+        const seen = imported.get(url) ?? new Set<string>()
+        for (const key of list(source.seen)) if (typeof key === 'string' && key.length <= 2048) seen.add(key)
+        imported.set(url, seen)
+      }
+      if (!Array.isArray(row.imports)) {
+        const origins = new Map<string, string[]>()
+        for (const { song } of tracks) {
+          const url = song.origin && playlistSource(song.origin)
+          if (!url) continue
+          const keys = origins.get(url) ?? []
+          keys.push(songKey(song))
+          origins.set(url, keys)
+        }
+        for (const [url, keys] of origins) {
+          if (keys.length > 1) imported.set(url, new Set(keys))
+        }
+      }
+      const imports = [...imported].map(([url, seen]) => ({ url, seen: [...seen] }))
       return { id: str(row.id, 100), name: str(row.name, 120), description: str(row.description, 1200),
-        cover: coverUrl(row.cover), tracks: readEntries(row.tracks) }
+        cover: coverUrl(row.cover), tracks, imports }
     }).filter(row => row.id && row.name),
     session: {
       playlistId: str(session.playlistId, 100) || null, current: readEntry(session.current),

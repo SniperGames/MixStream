@@ -9,9 +9,10 @@ Wspólne playlisty i kolejka odtwarzania YouTube oraz SoundCloud. Interfejs PL/E
 ## Korzystanie
 
 1. Wybierz **Importuj playlistę** i wklej publiczny link do utworu lub playlisty. Kolejne importy w widoku otwartej playlisty dopisują utwory na końcu, w kolejności źródłowej.
-2. Odtwórz playlistę albo utwór. Otwórz **Kolejkę odtwarzania** ikoną w dolnym pasku. Przeciągaj uchwyty lub użyj opcji przesunięcia w menu. Opcje poszczególnych utworów umożliwiają dodanie do kolejki lub odtworzenie następnego.
-3. Po włączeniu kont zaloguj się przez Google. MixStream przywróci playlistę, głośność, ustawienia, kolejkę i zapisaną pozycję. Jeśli przeglądarka zatrzyma start, wybierz **Wznów odtwarzanie**.
-4. W ustawieniach można zmienić język i motyw oraz wyeksportować playlisty i ustawienia w JSON. Import kopii dopisuje playlisty do istniejącej biblioteki i przywraca ustawienia.
+2. MixStream sprawdza powiązane źródła po otwarciu playlisty i co 15 minut w otwartym widoku przy aktywnej karcie. Opcja **Odśwież ze źródeł** sprawdza je od razu. Nowe utwory trafiają na koniec zapisanej playlisty, z zachowaniem jej kolejności, ręcznie usuniętych wpisów i bieżącej kolejki. Jeżeli starsza playlista nie ma przypisanego źródła, zaimportuj ten sam link do otwartej playlisty z wyłączonym zachowywaniem duplikatów.
+3. Odtwórz playlistę albo utwór. Otwórz **Kolejkę odtwarzania** ikoną w dolnym pasku. Przeciągaj uchwyty lub użyj opcji przesunięcia w menu. Opcje poszczególnych utworów umożliwiają dodanie do kolejki lub odtworzenie następnego.
+4. Po włączeniu kont zaloguj się przez Google. MixStream przywróci playlistę, głośność, ustawienia, kolejkę i zapisaną pozycję. Jeśli przeglądarka zatrzyma start, wybierz **Wznów odtwarzanie**.
+5. W ustawieniach można zmienić język i motyw oraz wyeksportować playlisty i ustawienia w JSON. Import kopii dopisuje playlisty do istniejącej biblioteki i przywraca ustawienia.
 
 ## Uruchomienie lokalne
 
@@ -72,7 +73,7 @@ Uruchom workflow **MixStream Pages**. Do lokalnego uruchomienia użyj tych samyc
 - Tryb gościa przechowuje stan w tej przeglądarce. Po podłączeniu backendu kolejka, historia i pozycja są zapisywane z kontrolą wersji rekordu. Przy konflikcie MixStream ładuje nowszy zapis konta. Pozycja jest zapisywana co pięć sekund podczas odtwarzania oraz przy kluczowych operacjach.
 - Publiczne treści SoundCloud można importować przez oficjalny Widget API. Dostęp do oficjalnego API SoundCloud umożliwia przechodzenie przez strony wyników i pobieranie podobnych utworów. Gdy widżet playlisty zwraca tylko identyfikatory części utworów, MixStream odczytuje ich metadane z widżetów poszczególnych nagrań. Import dużych playlist może potrwać dłużej. Aplikacja zgłasza wpisy, których widżet nie udostępnia. Import prywatnych playlist wymagających autoryzacji właściciela nie jest dostępny. Niepubliczne playlisty YouTube działają, jeśli zwraca je odpytywane API.
 - W YouTube podobne utwory opierają się na wyszukiwaniu według wykonawcy. Wyniki SoundCloud mogą pochodzić z oficjalnej listy podobnych nagrań. Oba źródła podlegają ograniczeniom dostępności, regionu, osadzania, konta i limitom API.
-- MixStream osadza oficjalne odtwarzacze. Widok YouTube pozostaje dostępny podczas odtwarzania i wstrzymuje się po ukryciu karty. Nie przechwytuje ani nie zapisuje plików audio. Metadane dostawców są odczytywane ponownie po otwarciu strony i pozostają w pamięci otwartej karty. Zapis biblioteki zawiera odnośniki do wybranych utworów i dane utworzone przez użytkownika.
+- MixStream osadza oficjalne odtwarzacze. YouTube wstrzymuje się po ukryciu karty. Po powrocie MixStream próbuje wznowić utwór, jeśli grał przed zmianą karty. Przy blokadzie automatycznego odtwarzania dostępny jest przycisk wznowienia. SoundCloud może odtwarzać w tle. Nie przechwytuje ani nie zapisuje plików audio. Metadane dostawców są odczytywane ponownie po otwarciu strony i pozostają w pamięci otwartej karty. Zapis biblioteki zawiera odnośniki do wybranych utworów i dane utworzone przez użytkownika.
 - Na zgodnych urządzeniach interfejs można dodać do ekranu głównego. Wybrane sterowanie systemowe SoundCloud zależy od obsługi Media Session w przeglądarce.
 
 [YouTube IFrame Player API](https://developers.google.com/youtube/iframe_api_reference) · [YouTube Data API](https://developers.google.com/youtube/v3) · [SoundCloud Widget API](https://developers.soundcloud.com/docs/api/html5-widget/) · [Supabase Google Sign-In](https://supabase.com/docs/guides/auth/social-login/auth-google)

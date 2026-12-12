@@ -1,5 +1,5 @@
 import { cloudRequest, ServiceError } from './cloud'
-import { coverUrl, parseSource, songKey, type Metadata, type Song, type SongInfo } from './model'
+import { coverUrl, parseSource, playlistSource, songKey, type Metadata, type Song, type SongInfo } from './model'
 
 export type Capabilities = { youtube: boolean; sound: boolean }
 export type Progress = (loaded: number, total?: number) => void
@@ -137,14 +137,21 @@ async function readSoundWidget(url: string, host: HTMLElement, signal?: AbortSig
   }
 }
 
-async function widgetImport(url: string, host: HTMLElement, progress: Progress, signal?: AbortSignal) {
+type ImportResult = { items: SongInfo[]; skipped: number; widget?: boolean; playlistUrl?: string }
+async function widgetImport(url: string, host: HTMLElement, progress: Progress,
+  signal?: AbortSignal, known?: ReadonlySet<string>): Promise<ImportResult> {
   const rows = await readSoundWidget(url, host, signal)
   if (!rows.length) throw new ServiceError('unavailable')
   const total = Math.max(rows.length, ...rows.map(row => row?.track_count ?? 0))
-  const resolved = rows.map(row => soundInfo(row, url))
+  const alreadyKnown = rows.map(row => {
+    const id = soundId(row)
+    return !!(id && known?.has(songKey({ source: 'soundcloud', id: 'soundcloud:tracks:' + id })))
+  })
+  const resolved = rows.map((row, index) => alreadyKnown[index] ? null : soundInfo(row, url))
   const pending = rows.flatMap((row, index) => {
     const id = soundId(row)
-    if (!id || resolved[index] || row?.playable === false || row?.policy === 'BLOCK' || row?.access === 'blocked') return []
+    if (!id || alreadyKnown[index] || resolved[index] || row?.playable === false ||
+      row?.policy === 'BLOCK' || row?.access === 'blocked') return []
     return [{ id, index }]
   })
 
@@ -169,26 +176,32 @@ async function widgetImport(url: string, host: HTMLElement, progress: Progress, 
   }
   await Promise.all(Array.from({ length: Math.min(6, pending.length) }, loadMissing))
   const items = resolved.filter(item => item !== null)
-  return { items, skipped: total - items.length, widget: true }
+  return {
+    items, skipped: total - items.length - alreadyKnown.filter(Boolean).length,
+    widget: true, playlistUrl: playlistSource(url, total > 1),
+  }
 }
 
 const api = (body: Record<string, unknown>, signal?: AbortSignal) => cloudRequest<Page>('music', body, signal)
 
-export async function importSource(value: string, host: HTMLElement, caps: Capabilities, progress: Progress, signal?: AbortSignal) {
+export async function importSource(
+  value: string, host: HTMLElement, caps: Capabilities, progress: Progress, signal?: AbortSignal, known?: ReadonlySet<string>,
+): Promise<ImportResult> {
   const parsed = parseSource(value)
   if (!parsed) throw new ServiceError('url')
   if (parsed.source === 'soundcloud') {
     const link = new URL(parsed.url)
     if (link.searchParams.has('secret_token') || /\/s-[\w-]+/.test(link.pathname)) throw new ServiceError('privateSound')
-    if (!caps.sound) return widgetImport(parsed.url, host, progress, signal)
+    if (!caps.sound) return widgetImport(parsed.url, host, progress, signal, known)
     try {
       const resolved = await api({ action: 'soundResolve', url: parsed.url }, signal)
       if (!resolved.playlist) return { items: resolved.items ?? [], skipped: 0 }
       const result = await pages({ action: 'soundList', id: resolved.playlist }, progress, signal)
-      return { ...result, items: result.items.map(item => ({ ...item, song: { ...item.song, origin: parsed.url } })) }
+      return { ...result, playlistUrl: playlistSource(parsed.url, true),
+        items: result.items.map(item => ({ ...item, song: { ...item.song, origin: parsed.url } })) }
     } catch (error) {
       if (signal?.aborted || (error instanceof ServiceError && error.code === 'quota')) throw error
-      return widgetImport(parsed.url, host, progress, signal)
+      return widgetImport(parsed.url, host, progress, signal, known)
     }
   }
   if (!caps.youtube) throw new ServiceError('youtubeConfig')
@@ -196,7 +209,8 @@ export async function importSource(value: string, host: HTMLElement, caps: Capab
     const { items = [] } = await api({ action: 'youtubeVideos', ids: [parsed.id] }, signal)
     return { items, skipped: items.length ? 0 : 1 }
   }
-  return pages({ action: 'youtubeList', id: parsed.id }, progress, signal)
+  const result = await pages({ action: 'youtubeList', id: parsed.id }, progress, signal)
+  return { ...result, playlistUrl: playlistSource(value) }
 }
 
 async function pages(request: Record<string, unknown>, progress: Progress, signal?: AbortSignal) {
