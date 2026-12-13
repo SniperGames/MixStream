@@ -3,14 +3,16 @@ import {
   House, LibraryBig, ListEnd, ListMusic, ListPlus, LockKeyhole, Music2, PanelRightOpen, Pause, Pencil, Play, Plus,
   RefreshCw, Repeat, Repeat1, Search, Settings2, Shuffle, SkipBack, SkipForward, Trash2, Upload, Volume2, VolumeX, WandSparkles,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { cloud, cloudRequest, forget, ServiceError, useAccount, useMusic } from './cloud'
 import {
-  appendPlaylistUpdates, coverUrl, formatTime, initial, jumpNext, jumpPrevious, makeEntry, makePlaylist, move, normalizeState,
+  appendPlaylistUpdates, formatTime, initial, jumpNext, jumpPrevious, makeEntry, makePlaylist, move, normalizeState,
+  parseSource, playlistCover, playlistSource,
   queueSong, recordPlaylistImport, selectQueue, setShuffle, songKey, startPlaylist, type Entry, type Metadata, type Playlist,
   type QueueEntry, type Session, type Settings, type Song, type SongInfo,
 } from './model'
-import { type Capabilities, importSource, refreshMetadata, similar } from './providers'
+import { type Capabilities, getPlaylistCover, importSource, refreshMetadata, similar } from './providers'
+import { encodePlaylistCover } from './playlist-cover'
 import { SourcePlayer, type Adapter, type SourceStatus } from './player'
 import { readTrackCache, writeTrackCache } from './track-cache'
 import { APP_NAME, Cover, Dialog, DragHandle, IconButton, Menu, PlatformTag, QueuePanel,
@@ -851,7 +853,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
 
     <div className="metadata-probe" ref={soundHost} aria-hidden="true" inert />
     {notice && <div role={errorNotice ? 'alert' : 'status'} className={'toast ' + (errorNotice ? 'error' : '')}>{notice}</div>}
-    {modal?.type === 'playlist' && <PlaylistDialog t={t} playlist={modal.playlist} close={() => setModal(undefined)}
+    {modal?.type === 'playlist' && <PlaylistDialog t={t} playlist={modal.playlist} playlists={playlists}
+      defaultCover={modal.playlist?.tracks[0] && info(modal.playlist.tracks[0].song)?.image} close={() => setModal(undefined)}
       save={(name, description, cover) => {
         const list = { ...(modal.playlist ?? makePlaylist(name)), name, description, cover }
         savePlaylist(list); go('playlist',list.id); setModal(undefined)
@@ -957,19 +960,112 @@ function PlaylistView({ playlist, t, search, setSearch, activeEntry, info, color
   </>
 }
 
-function PlaylistDialog({ t, playlist, close, save }: {
-  t: Translate; playlist?: Playlist; close(): void; save(name: string, desc: string, cover: string): void
+function importedCoverOptions(playlists: Playlist[]) {
+  const options = new Map<string, { name: string; platform: string; detail: string }>()
+  for (const list of playlists) {
+    const add = (url: string, confirmed = false) => {
+      const link = playlistSource(url, confirmed)
+      const source = link && parseSource(link)
+      if (!link || !source || options.has(link)) return
+      const isYouTube = source.source === 'youtube'
+      const detail = isYouTube ? source.id.slice(-8) : new URL(link).pathname.split('/').at(-1)?.replaceAll('-', ' ') ?? ''
+      options.set(link, { name: list.name, platform: isYouTube ? 'YouTube' : 'SoundCloud', detail })
+    }
+    for (const source of list.imports ?? []) add(source.url, true)
+    for (const entry of list.tracks) if (entry.song.origin) add(entry.song.origin)
+  }
+  return [...options]
+}
+
+function PlaylistDialog({ t, playlist, playlists, defaultCover, close, save }: {
+  t: Translate; playlist?: Playlist; playlists: Playlist[]; defaultCover?: string
+  close(): void; save(name: string, desc: string, cover: string): void
 }) {
   const [name, setName] = useState(playlist?.name ?? '')
   const [description, setDescription] = useState(playlist?.description ?? '')
   const [cover, setCover] = useState(playlist?.cover ?? '')
+  const [busy, setBusy] = useState(false)
+  const [coverError, setCoverError] = useState('')
+  const [coverNote, setCoverNote] = useState('')
+  const pending = useRef<AbortController | null>(null)
+  const sources = useMemo(() => importedCoverOptions(playlists), [playlists])
+  const sourceLink = playlistSource(cover)
+  const preview = (sourceLink ? '' : playlistCover(cover)) || defaultCover
+  useEffect(() => () => pending.current?.abort(), [])
+
+  function chooseCover(value: string) {
+    setCover(value)
+    setCoverError('')
+    setCoverNote('')
+  }
+
+  async function loadSourceCover(url: string) {
+    if (!url || busy) return
+    const controller = new AbortController()
+    pending.current = controller
+    setBusy(true); setCoverError(''); setCoverNote('')
+    try {
+      const result = await getPlaylistCover(url, controller.signal)
+      if (!controller.signal.aborted) {
+        setCover(result.image)
+        if (result.thumbnail) setCoverNote(t('YouTube udostępnił miniaturę odtwarzacza.', 'YouTube provided its embedded player thumbnail.'))
+      }
+    } catch {
+      if (!controller.signal.aborted) setCoverError(t('Nie udało się pobrać okładki tej playlisty.', 'Could not load the cover for this playlist.'))
+    } finally { if (!controller.signal.aborted) setBusy(false) }
+  }
+
+  async function upload(file?: File) {
+    if (!file || busy) return
+    setBusy(true); setCoverError(''); setCoverNote('')
+    try { setCover(await encodePlaylistCover(file)) }
+    catch { setCoverError(t('Wybierz poprawny obraz, np. JPG, PNG lub WebP, do 20 MB.',
+      'Choose a valid image, such as JPG, PNG or WebP, up to 20 MB.')) }
+    finally { setBusy(false) }
+  }
+
   return <Dialog t={t} close={close} title={playlist ? t('Edytuj playlistę','Edit playlist') : t('Nowa playlista','New playlist')}>
-    <form onSubmit={event => { event.preventDefault(); if (name.trim()) save(name.trim(), description.trim(), coverUrl(cover)) }}>
+    <form onSubmit={event => {
+      event.preventDefault()
+      if (name.trim() && !busy && !sourceLink) save(name.trim(), description.trim(), playlistCover(cover))
+    }}>
       <label>{t('Nazwa','Name')}<input autoFocus required maxLength={120} value={name} onChange={event => setName(event.target.value)} /></label>
       <label>{t('Opis','Description')}<textarea maxLength={1200} value={description} onChange={event => setDescription(event.target.value)} /></label>
-      <label>{t('Adres okładki (HTTPS)','Cover URL (HTTPS)')}<input type="url" pattern="https://.+" value={cover} onChange={event => setCover(event.target.value)} /></label>
+      <fieldset className="cover-editor">
+        <legend>{t('Okładka playlisty', 'Playlist cover')}</legend>
+        <div className="cover-editor-upload">
+          <Cover className="cover-preview" image={preview} />
+          <div className="cover-editor-file">
+            <label className="button subtle file-button"><Upload size={15} />{t('Wgraj własną okładkę', 'Upload your own cover')}
+              <input type="file" accept="image/*" disabled={busy} onChange={event => {
+                const file = event.currentTarget.files?.[0]
+                event.currentTarget.value = ''
+                void upload(file)
+              }} />
+            </label>
+            {cover && <button className="button subtle" disabled={busy} type="button" onClick={() => chooseCover('')}>
+              {t('Przywróć domyślną', 'Restore default')}</button>}
+          </div>
+        </div>
+        {sources.length > 0 && <label>{t('Okładka z zaimportowanej playlisty', 'Cover from an imported playlist')}
+          <select value="" disabled={busy} onChange={event => void loadSourceCover(event.target.value)}>
+            <option value="">{t('Wybierz playlistę źródłową', 'Choose a source playlist')}</option>
+            {sources.map(([url, { name, platform, detail }]) =>
+              <option key={url} value={url}>{name} · {platform}{detail && ' · ' + detail}</option>)}
+          </select>
+        </label>}
+        <label>{t('Adres obrazu lub playlisty (HTTPS)', 'Image or playlist URL (HTTPS)')}
+          <input type="url" pattern="https://.+" disabled={busy} value={cover.startsWith('data:') ? '' : cover}
+            onChange={event => chooseCover(event.target.value)} />
+        </label>
+        {sourceLink && <button className="button subtle" type="button" disabled={busy} onClick={() => void loadSourceCover(sourceLink)}>
+          {t('Pobierz okładkę', 'Get cover')}</button>}
+        {busy && <p role="status" className="muted">{t('Wczytywanie okładki…', 'Loading cover…')}</p>}
+        {coverNote && <p className="muted" role="status">{coverNote}</p>}
+        {coverError && <p className="form-error" role="alert">{coverError}</p>}
+      </fieldset>
       <div className="dialog-actions"><button type="button" className="button subtle" onClick={close}>{t('Anuluj','Cancel')}</button>
-        <button className="button primary" disabled={!name.trim()}>{t('Zapisz','Save')}</button></div>
+        <button className="button primary" disabled={!name.trim() || busy || !!sourceLink}>{t('Zapisz','Save')}</button></div>
     </form>
   </Dialog>
 }

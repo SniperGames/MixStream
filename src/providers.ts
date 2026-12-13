@@ -198,6 +198,28 @@ async function widgetImport(url: string, host: HTMLElement, progress: Progress,
 
 const api = (body: Record<string, unknown>, signal?: AbortSignal) => cloudRequest<Page>('music', body, signal)
 
+export async function getPlaylistCover(value: string, signal: AbortSignal) {
+  const url = playlistSource(value, true)
+  const source = url && parseSource(url)
+  if (!url || !source) throw new ServiceError('url')
+  if (source.source === 'youtube') {
+    try {
+      const lookup = AbortSignal.any([signal, AbortSignal.timeout(6000)])
+      const result = await cloudRequest<{ cover?: string }>('music', { action: 'youtubePlaylistCover', id: source.id }, lookup)
+      const image = coverUrl(result.cover)
+      if (image) return { image, thumbnail: false }
+    } catch { signal.throwIfAborted() }
+  }
+  const endpoint = new URL(source.source === 'youtube' ? 'https://www.youtube.com/oembed' : 'https://soundcloud.com/oembed')
+  endpoint.search = new URLSearchParams({ url, format: 'json' }).toString()
+  const response = await fetch(endpoint, { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) })
+  if (!response.ok) throw new ServiceError('unavailable')
+  const data = await response.json()
+  const image = coverUrl(data.thumbnail_url)
+  if (!image) throw new ServiceError('unavailable')
+  return { image, thumbnail: source.source === 'youtube' }
+}
+
 export async function importSource(
   value: string, host: HTMLElement, caps: Capabilities, progress: Progress, signal?: AbortSignal, options?: ImportOptions,
 ): Promise<ImportResult> {

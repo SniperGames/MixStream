@@ -123,6 +123,11 @@ Deno.serve(endpoint(async (body, userId) => {
     const ids = body.ids.filter(id => typeof id === 'string' && videoId.test(id)).slice(0, 50)
     return { items: await videos(ids) }
   }
+  if (action === 'youtubePlaylistCover' && typeof body.id === 'string' && /^[\w-]{2,100}$/.test(body.id)) {
+    const result = await yt('playlists', { part: 'snippet', id: body.id, fields: 'items(snippet/thumbnails)' })
+    const images = result.items?.[0]?.snippet?.thumbnails
+    return { cover: images?.maxres?.url ?? images?.high?.url ?? images?.standard?.url ?? images?.medium?.url ?? images?.default?.url }
+  }
   if (action === 'youtubeList' && typeof body.id === 'string' && /^[\w-]{2,100}$/.test(body.id)) {
     const page = await yt('playlistItems', { part: 'contentDetails,snippet', playlistId: body.id, maxResults: '50',
       ...(typeof body.next === 'string' && body.next.length < 500 ? { pageToken: body.next } : {}) })

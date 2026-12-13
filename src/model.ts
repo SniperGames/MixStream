@@ -207,6 +207,13 @@ export function coverUrl(value: unknown): string {
   } catch { return '' }
 }
 
+export const maxPlaylistCoverLength = 150_000
+export function playlistCover(value: unknown): string {
+  if (typeof value !== 'string' || value.length > maxPlaylistCoverLength) return ''
+  if (/^data:image\/(?:webp|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) return value
+  return value.length <= 2048 ? coverUrl(value) : ''
+}
+
 export function normalizeState(raw: unknown): MusicState {
   const data = object(raw)
   const session = object(data.session)
@@ -246,7 +253,7 @@ export function normalizeState(raw: unknown): MusicState {
       }
       const imports = [...imported].map(([url, seen]) => ({ url, seen: [...seen] }))
       return { id: str(row.id, 100), name: str(row.name, 120), description: str(row.description, 1200),
-        cover: coverUrl(row.cover), tracks, imports }
+        cover: playlistCover(row.cover), tracks, imports }
     }).filter(row => row.id && row.name),
     session: {
       playlistId: str(session.playlistId, 100) || null, current: readEntry(session.current),

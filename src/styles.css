@@ -439,6 +439,16 @@ dialog label input:not([type=checkbox]), dialog label textarea, select {
   border: 1px solid #514760; border-radius: 8px; background: var(--surface); min-height: 36px; padding: 6px 9px; min-width: 0;
 }
 dialog textarea { resize: vertical; }
+.cover-editor {
+  display: grid; gap: 10px; min-width: 0; margin: 0; padding: 10px;
+  border: 1px solid var(--border); border-radius: 9px;
+}
+.cover-editor legend { padding-inline: 5px; font-size: 13px; font-weight: 680; }
+.cover-editor-upload { display: grid; grid-template-columns: 68px minmax(0,1fr); gap: 10px; align-items: center; }
+.cover-preview { width: 68px; height: 68px; }
+.cover-editor-file { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+dialog .cover-editor-file .file-button { display: inline-flex; gap: 6px; }
+.cover-editor select { width: 100%; }
 .import-widget:empty { display: none; }
 .import-widget iframe { border: 0; }
 .import-progress { display: grid; gap: 8px; color: var(--muted); font-size: 12px; }

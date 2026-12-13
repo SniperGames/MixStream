@@ -69,6 +69,9 @@ async function switchTab(page: Page, hidden: boolean) {
 
 test('updates a linked playlist without restoring deleted entries or modifying its current queue', async ({ page }) => {
   await fakeSource(page, false, 2)
+  const soundCover = 'https://i1.sndcdn.com/artworks-playlist-test-t500x500.jpg'
+  await page.route('https://soundcloud.com/oembed?**', route =>
+    route.fulfill({ json: { thumbnail_url: soundCover } }))
   await page.goto('/')
   await page.getByRole('button', { name: 'Importuj playlistę', exact: true }).click()
   const dialog = page.getByRole('dialog')
@@ -93,6 +96,14 @@ test('updates a linked playlist without restoring deleted entries or modifying i
   await page.reload()
   await page.locator('.sidebar-library').getByRole('button', { name: 'Moja playlista' }).click()
   await expect(page.locator('.track-row strong')).toHaveText(['Test 001', 'Test 003', 'Test 004'])
+  await page.getByLabel('Opcje playlisty').click()
+  await page.getByRole('button', { name: 'Edytuj playlistę' }).click()
+  await dialog.getByLabel('Okładka z zaimportowanej playlisty').selectOption('https://soundcloud.com/mixstream-test/sets/long')
+  await expect(dialog.locator('.cover-preview img')).toHaveAttribute('src', soundCover)
+  await dialog.getByRole('button', { name: 'Zapisz', exact: true }).click()
+  await page.reload()
+  await page.locator('.sidebar-library').getByRole('button', { name: 'Moja playlista' }).click()
+  await expect(page.locator('.playlist-cover img')).toHaveAttribute('src', soundCover)
 })
 
 test('imports 114 ordered entries and keeps playlist independent from queue changes and reload', async ({ page }) => {
@@ -235,6 +246,7 @@ test('keeps phone-sized controls when the browser requests a desktop viewport', 
 
 test('plays across providers and restores a reordered account queue in a second browser context', async ({ browser }) => {
   const account = 'de03e235-a33f-47b6-aed3-f2995fcbd493'
+  const youtubeCover = 'https://i.ytimg.com/s_p/PL_test_playlist/cover.jpg'
   const firstSong = {
     song: { source: 'youtube', id: '0123456789a', url: 'https://www.youtube.com/watch?v=0123456789a' },
     metadata: { title: 'Video A', artist: 'Producer', duration: 300, status: 'ok', madeForKids: false },
@@ -270,6 +282,7 @@ test('plays across providers and restores a reordered account queue in a second 
             return
           }
           if (body.action === 'youtubeVideos') { await send({ items: [firstSong, lastSong] }); return }
+          if (body.action === 'youtubePlaylistCover') { await send({ cover: youtubeCover }); return }
         }
         if (path === '/rest/v1/music_state') { await send(saved ? [saved] : []); return }
         if (path === '/rest/v1/rpc/save_music_state') {
@@ -374,6 +387,12 @@ test('plays across providers and restores a reordered account queue in a second 
     await expect(dialog.getByRole('status')).toContainText('Dodano: 1')
     await dialog.getByRole('button', { name: 'Zamknij', exact: true }).last().click()
     await expect(desktop.locator('.track-row strong')).toHaveText(['Video A','Video B','Test 001'])
+    await desktop.getByLabel('Opcje playlisty').click()
+    await desktop.getByRole('button', { name: 'Edytuj playlistę' }).click()
+    await dialog.getByLabel('Okładka z zaimportowanej playlisty').selectOption('https://www.youtube.com/playlist?list=PL_test_playlist')
+    await expect(dialog.locator('.cover-preview img')).toHaveAttribute('src', youtubeCover)
+    await dialog.getByRole('button', { name: 'Zapisz', exact: true }).click()
+    await expect(desktop.locator('.playlist-cover img')).toHaveAttribute('src', youtubeCover)
     await desktop.getByRole('button', { name: 'Video A Producer', exact: true }).click()
     const pause = desktop.getByRole('button', { name: 'Wstrzymaj', exact: true })
     await expect(pause).toBeVisible()
@@ -470,6 +489,7 @@ test('plays across providers and restores a reordered account queue in a second 
     await synced.getByRole('button', { name: 'Zamknij kolejkę' }).tap()
     await mobile.getByRole('button', { name: 'Biblioteka', exact: true }).tap()
     await mobile.getByRole('button', { name: 'Moja playlista 3 utwory' }).tap()
+    await expect(mobile.locator('.playlist-cover img')).toHaveAttribute('src', youtubeCover)
     const trackA = mobile.getByRole('button', { name: 'Video A Producer', exact: true })
     const failLoads = (count: number) => mobile.evaluate(detail =>
       window.dispatchEvent(new CustomEvent('mixstream-fixture-fail-load', { detail })), count)
@@ -487,5 +507,30 @@ test('plays across providers and restores a reordered account queue in a second 
     await mobile.locator('.now-card').getByRole('button', { name: 'Spróbuj ponownie', exact: true }).tap()
     await expect(mobilePause).toBeVisible()
     await expect(mobile.locator('.player-song strong')).toHaveText('Video A')
+
+    await mobile.getByLabel('Opcje playlisty').tap()
+    await mobile.getByRole('button', { name: 'Edytuj playlistę' }).tap()
+    const coverDialog = mobile.getByRole('dialog', { name: 'Edytuj playlistę' })
+    const png = await mobile.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 32
+      const context = canvas.getContext('2d')!
+      context.fillStyle = '#ff9166'
+      context.fillRect(0, 0, canvas.width, canvas.height)
+      return canvas.toDataURL('image/png').split(',')[1]
+    })
+    await coverDialog.getByLabel('Wgraj własną okładkę').setInputFiles({
+      name: 'okladka.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+    })
+    const preview = coverDialog.locator('.cover-preview img')
+    await expect(preview).toHaveAttribute('src', /^data:image\/webp;base64,/)
+    const uploaded = (await preview.getAttribute('src'))!
+    await coverDialog.getByRole('button', { name: 'Zapisz', exact: true }).tap()
+    await expect(mobile.locator('.playlist-cover img')).toHaveAttribute('src', uploaded)
+    await expect(mobile.locator('.sync-status')).toHaveAttribute('data-status', 'synced')
+    await desktop.reload()
+    await expect(desktop.locator('.sync-status')).toHaveAttribute('data-status', 'synced')
+    await desktop.locator('.sidebar-library').getByRole('button', { name: 'Moja playlista', exact: true }).click()
+    await expect(desktop.locator('.playlist-cover img')).toHaveAttribute('src', uploaded)
   } finally { await Promise.all(windows.map(window => window.close())) }
 })
