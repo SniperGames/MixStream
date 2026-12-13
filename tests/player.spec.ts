@@ -179,6 +179,60 @@ test('creates a playlist and opens queue on a narrow touch viewport', async ({ p
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 })
 
+test('keeps phone-sized controls when the browser requests a desktop viewport', async ({ browser }) => {
+  const page = await browser.newPage({
+    ...devices['Pixel 7'],
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/144.0.0.0 Safari/537.36',
+  })
+  try {
+    await fakeSource(page, false, 2)
+    // Android's desktop mode ignores the viewport tag and uses a wide layout viewport.
+    await page.route(/localhost:4173\/$/, async route => {
+      const response = await route.fetch()
+      const body = (await response.text()).replace(/<meta name="viewport"[^>]*>/, '')
+      await route.fulfill({ response, body })
+    })
+    await page.goto('/')
+    expect(await page.evaluate(() => document.documentElement.clientWidth)).toBeGreaterThan(900)
+    await expect(page.locator('.sidebar-library')).toBeHidden()
+    const queueButton = page.getByRole('button', { name: 'Kolejka odtwarzania', exact: true })
+    await queueButton.tap()
+    const panel = page.getByRole('region', { name: 'Kolejka odtwarzania' })
+    await expect(panel).toBeVisible()
+    const sizes = await queueButton.evaluate(button => {
+      const viewport = window.visualViewport!
+      const buttonRect = button.getBoundingClientRect()
+      const shell = document.querySelector('.shell')!.getBoundingClientRect()
+      return {
+        tapHeight: buttonRect.height * viewport.scale,
+        tapBottom: buttonRect.bottom,
+        visibleBottom: viewport.height,
+        appWidth: shell.width * viewport.scale,
+      }
+    })
+    expect(sizes.tapHeight).toBeGreaterThanOrEqual(39)
+    expect(sizes.tapBottom).toBeLessThanOrEqual(sizes.visibleBottom)
+    expect(sizes.appWidth).toBeCloseTo(412, 0)
+    await panel.getByRole('button', { name: 'Zamknij kolejkę' }).tap()
+    await page.getByRole('button', { name: 'Nowa playlista', exact: true }).tap()
+    await page.getByLabel('Nazwa', { exact: true }).fill('Tryb komputerowy')
+    await page.getByRole('button', { name: 'Zapisz', exact: true }).tap()
+    await expect(page.getByRole('heading', { name: 'Tryb komputerowy' })).toBeVisible()
+    await page.getByRole('button', { name: 'Importuj', exact: true }).tap()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('textbox').fill('https://soundcloud.com/mixstream-test/sets/long')
+    await dialog.getByRole('button', { name: 'Importuj', exact: true }).tap()
+    await expect(dialog.getByRole('status')).toContainText('Dodano: 2')
+    await dialog.getByRole('button', { name: 'Zamknij', exact: true }).last().tap()
+    await page.getByRole('button', { name: 'Test 001 Test Artist', exact: true }).tap()
+    const pause = page.getByRole('button', { name: 'Wstrzymaj', exact: true })
+    await expect(pause).toBeInViewport()
+    await queueButton.tap()
+    await expect(panel.locator('.current strong')).toHaveText('Test 001')
+    await expect(pause).toBeInViewport()
+  } finally { await page.close() }
+})
+
 test('plays across providers and restores a reordered account queue in a second browser context', async ({ browser }) => {
   const account = 'de03e235-a33f-47b6-aed3-f2995fcbd493'
   const firstSong = {
