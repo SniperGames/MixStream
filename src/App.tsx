@@ -1,5 +1,5 @@
 import {
-  Activity, ArrowDownToLine, ArrowLeft, ChevronDown, ChevronUp, CircleHelp, Clock3, ExternalLink, Headphones,
+  Activity, ArrowDownToLine, ArrowLeft, ChevronDown, ChevronUp, CircleHelp, Clock3, ExternalLink, Globe, Headphones,
   House, LibraryBig, ListEnd, ListMusic, ListPlus, LockKeyhole, Music2, PanelRightOpen, Pause, Pencil, Play, Plus,
   RefreshCw, Repeat, Repeat1, Search, Settings2, Shuffle, SkipBack, SkipForward, Trash2, Upload, Volume2, VolumeX, WandSparkles,
 } from 'lucide-react'
@@ -13,19 +13,28 @@ import {
 } from './model'
 import { type Capabilities, getPlaylistCover, importSource, refreshMetadata, similar } from './providers'
 import { encodePlaylistCover } from './playlist-cover'
+import { fetchPublicPlaylist, fetchPublicPlaylists, publicPlaylistPageSize, type PublicPlaylistCard } from './public-playlists'
 import { SourcePlayer, type Adapter, type SourceStatus } from './player'
 import { readTrackCache, writeTrackCache } from './track-cache'
 import { APP_NAME, Cover, Dialog, DragHandle, IconButton, Menu, PlatformTag, QueuePanel,
   SongLabel, type Translate } from './ui'
 
-type Page = 'home' | 'library' | 'history' | 'settings' | 'playlist' | 'privacy'
+type Page = 'home' | 'library' | 'history' | 'settings' | 'playlist' | 'privacy' | 'public' | 'public-playlist'
 type Modal = { type: 'playlist'; playlist?: Playlist } |
   { type: 'import'; destination?: string; queue?: boolean } |
   { type: 'transfer'; song: Song; playlist?: Playlist; entry?: Entry; move?: boolean } |
+  { type: 'publish'; playlist: Playlist } |
   { type: 'delete'; playlist?: Playlist; local?: boolean }
 type PlayerStatus = 'idle' | 'loading' | SourceStatus
 const noCapabilities: Capabilities = { youtube: false, sound: false }
 const playlistRefreshInterval = 15 * 60 * 1000
+const publicPlaylistsTitle = (t: Translate) => t('Publiczne playlisty', 'Public playlists')
+
+function initialPage(): Page {
+  const params = new URLSearchParams(location.search)
+  if (params.get('view') === 'public') return params.get('playlist') ? 'public-playlist' : 'public'
+  return params.get('view') === 'privacy' ? 'privacy' : 'home'
+}
 
 export default function App() {
   const { account, ready } = useAccount()
@@ -51,8 +60,10 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   const { state, stateRef, status, update, reload } = useMusic(accountId)
   const { session, playlists, settings } = state
   const t: Translate = (pl, en) => settings.language === 'pl' ? pl : en
-  const [page, setPage] = useState<Page>(() => new URLSearchParams(location.search).get('view') === 'privacy' ? 'privacy' : 'home')
-  const [selected, setSelected] = useState<string>()
+  const [page, setPage] = useState<Page>(initialPage)
+  const [selected, setSelected] = useState(() => new URLSearchParams(location.search).get('playlist') ?? undefined)
+  const [publicDetails, setPublicDetails] = useState<{ id: string; playlist?: Playlist }>()
+  const [visibilityPending, setVisibilityPending] = useState<string>()
   const [search, setSearch] = useState('')
   const [modal, setModal] = useState<Modal>()
   const [open, setOpen] = useState(false)
@@ -85,6 +96,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   const current = session.current
   const active = playerStatus === 'playing'
   const playlist = playlists.find(item => item.id === selected)
+  const publicPlaylist = page === 'public-playlist' && publicDetails?.id === selected ? publicDetails?.playlist : undefined
   const currentData = current ? info(current.song) : undefined
   const last = useRef({ session, sourceOpen })
   last.current = { session, sourceOpen }
@@ -105,7 +117,12 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   }
   function go(destination: Page, id?: string) {
     const address = new URL(location.href)
+    address.searchParams.delete('playlist')
     if (destination === 'privacy') address.searchParams.set('view', 'privacy')
+    else if (destination === 'public' || destination === 'public-playlist') {
+      address.searchParams.set('view', 'public')
+      if (destination === 'public-playlist' && id) address.searchParams.set('playlist', id)
+    }
     else address.searchParams.delete('view')
     if (address.href !== location.href) history.replaceState(null, '', address)
     setSearch('')
@@ -127,6 +144,22 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     document.documentElement.lang = settings.language
     document.documentElement.dataset.theme = settings.theme
   }, [settings.language, settings.theme])
+
+  useEffect(() => {
+    if (page !== 'public-playlist' || !selected) return
+    const request = new AbortController()
+    setPublicDetails(undefined)
+    void fetchPublicPlaylist(selected, request.signal).then(result => {
+      if (!request.signal.aborted) setPublicDetails({ id: selected, playlist: result })
+    }, () => {
+      if (!request.signal.aborted) setPublicDetails({ id: selected })
+    })
+    return () => request.abort()
+  }, [page, selected])
+
+  useEffect(() => {
+    if (status === 'synced' || status === 'conflict') setVisibilityPending(undefined)
+  }, [status])
 
   useEffect(() => {
     if (!accountId) return
@@ -159,14 +192,18 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     const add = (song: Song) => { if (!metadataRef.current[songKey(song)]) songRefs.set(songKey(song), song) }
     if (current) add(current.song)
     if (page === 'playlist') playlist?.tracks.forEach(entry => add(entry.song))
+    publicPlaylist?.tracks.forEach(entry => add(entry.song))
     session.upcoming.forEach(entry => add(entry.song))
     if (open || page === 'history') session.history.slice().reverse().forEach(entry => add(entry.song))
     playlists.forEach(list => { if (list.tracks[0]) add(list.tracks[0].song) })
     if (songRefs.size && soundHost.current) {
-      void refreshMetadata([...songRefs.values()], soundHost.current, caps, publish, controller.signal).catch(() => {})
+      void refreshMetadata([...songRefs.values()], soundHost.current, caps, publish, controller.signal).catch(() => {
+        if (!controller.signal.aborted && current?.song.publicPlaylist && current.song.source === 'youtube' &&
+            !metadataRef.current[songKey(current.song)]) setPlayerStatus('failed')
+      })
     }
     return () => controller.abort()
-  }, [caps, current, open, page, playlist, playlists, session.upcoming, session.history])
+  }, [caps, current, open, page, playlist, playlists, publicPlaylist, session.upcoming, session.history, sourceVersion])
 
   useEffect(() => {
     const save = () => {
@@ -247,12 +284,18 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   async function next(reason: 'manual' | 'finish' | 'unavailable') {
     const latest = stateRef.current
     const live = latest.session
-    const list = latest.playlists.find(item => item.id === live.playlistId)
+    let list = latest.playlists.find(item => item.id === live.playlistId)
     if (reason === 'manual') fails.current.clear()
     if (reason === 'finish' && live.repeat === 'one' && live.current && adapter.current) {
       seek(0)
       adapter.current.play()
       return
+    }
+    if (!list && reason !== 'unavailable' && !live.upcoming.length && !live.cleared &&
+        live.repeat === 'all' && live.playlistId?.startsWith('public:')) {
+      const request = ++transition.current
+      list = await fetchPublicPlaylist(live.playlistId.slice('public:'.length)).catch(() => undefined)
+      if (transition.current !== request || stateRef.current.session.current?.id !== live.current?.id) return
     }
     const upcoming = jumpNext(live, list, reason !== 'unavailable')
     if (upcoming !== live) { activate(upcoming); return }
@@ -285,6 +328,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     if (!live.current) { void next('manual'); return }
     if (playerStatus === 'failed') {
       autoStart.current = true
+      setSourceVersion(version => version + 1)
       setPlayerStatus('loading')
       return
     }
@@ -476,6 +520,16 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   function modifyPlaylist(id: string, change: (value: Playlist) => Playlist) {
     update(previous => ({ ...previous, playlists: previous.playlists.map(list => list.id === id ? change(list) : list) }))
   }
+  function setPlaylistVisibility(id: string, isPublic: boolean) {
+    setVisibilityPending(id)
+    modifyPlaylist(id, list => ({ ...list, isPublic }))
+    setModal(undefined)
+  }
+  function changePlaylistVisibility(list: Playlist) {
+    if (!accountId) { notify(t('Zaloguj się, aby opublikować playlistę.', 'Sign in to publish a playlist.'), true); return }
+    if (list.isPublic) setPlaylistVisibility(list.id, false)
+    else setModal({ type: 'publish', playlist: list })
+  }
   function addImported(
     items: SongInfo[], destination: string | undefined, toQueue: boolean, keepDuplicates: boolean, playlistUrl?: string,
   ) {
@@ -563,7 +617,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   }
 
   function exportData() {
-    const blob = new Blob([JSON.stringify({ version: 1, playlists, settings }, null, 2)], { type: 'application/json' })
+    const blob = new Blob([JSON.stringify({ version: 1, playlists: playlists.map(list => ({ ...list, isPublic: undefined })), settings }, null, 2)],
+      { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url; a.download = 'mixstream.json'; a.click()
@@ -578,7 +633,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
       update(previous => ({
         ...previous, settings: imported.settings,
         playlists: [...previous.playlists, ...imported.playlists.map(list => ({
-          ...list, id: crypto.randomUUID(), tracks: list.tracks.map(entry => makeEntry(entry.song)),
+          ...list, id: crypto.randomUUID(), isPublic: undefined, tracks: list.tracks.map(entry => makeEntry(entry.song)),
         }))],
       }))
       notify(t('Zaimportowano playlisty i ustawienia.', 'Imported playlists and settings.'))
@@ -616,6 +671,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
         <button className={page === 'home' ? 'selected' : ''} onClick={() => go('home')}><House size={18} /><span>{t('Strona główna', 'Home')}</span></button>
         <button className={page === 'library' ? 'selected' : ''} onClick={() => go('library')}><LibraryBig size={18} /><span>{t('Biblioteka', 'Library')}</span></button>
         <button className={page === 'history' ? 'selected' : ''} onClick={() => go('history')}><Clock3 size={18} /><span>{t('Ostatnio grane', 'Recently played')}</span></button>
+        <button className={page === 'public' || page === 'public-playlist' ? 'selected' : ''} onClick={() => go('public')}>
+          <Globe size={18} /><span>{publicPlaylistsTitle(t)}</span></button>
       </nav>
       <div className="sidebar-library">
         <div className="sidebar-heading"><h2>{t('Moje playlisty', 'My playlists')}</h2>
@@ -630,6 +687,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
 
     <header className="topbar">
       <div className="top-title"><span className="mobile-mark"><Activity size={18} /></span>{page === 'playlist' ? playlist?.name :
+        page === 'public-playlist' ? publicPlaylist?.name ?? publicPlaylistsTitle(t) : page === 'public' ? publicPlaylistsTitle(t) :
         page === 'library' ? t('Biblioteka','Library') : page === 'history' ? t('Ostatnio grane','Recently played') :
         page === 'settings' ? t('Ustawienia','Settings') : page === 'privacy' ? t('Prywatność','Privacy') : APP_NAME}</div>
       <div className="top-actions">
@@ -680,13 +738,26 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
       {page === 'playlist' && playlist && <PlaylistView playlist={playlist} t={t} search={search} setSearch={setSearch}
         activeEntry={current?.playlistEntryId} info={info}
         color={settings.language} play={id => playFrom(playlist, id)}
-        shuffle={() => playFrom(playlist, undefined, true)} importList={() => openImport(playlist.id)}
-        refresh={() => void refreshPlaylist(playlist.id, true)} refreshing={refreshing.includes(playlist.id)}
-        edit={() => setModal({ type: 'playlist', playlist })} removeList={() => setModal({ type: 'delete', playlist })}
-        queueTrack={queueTrack} transfer={(entry, shouldMove) =>
-          setModal({ type: 'transfer', song: entry.song, playlist, entry, move: shouldMove })}
-        removeTrack={id => modifyPlaylist(playlist.id, list => ({ ...list, tracks: list.tracks.filter(entry => entry.id !== id) }))}
-        reorder={(id,index) => modifyPlaylist(playlist.id, list => ({ ...list, tracks: move(list.tracks, id, index) }))} />}
+        shuffle={() => playFrom(playlist, undefined, true)} queueTrack={queueTrack}
+        manage={{
+          importList: () => openImport(playlist.id),
+          refresh: () => void refreshPlaylist(playlist.id, true), refreshing: refreshing.includes(playlist.id),
+          edit: () => setModal({ type: 'playlist', playlist }), removeList: () => setModal({ type: 'delete', playlist }),
+          transfer: (entry, shouldMove) => setModal({ type: 'transfer', song: entry.song, playlist, entry, move: shouldMove }),
+          removeTrack: id => modifyPlaylist(playlist.id, list => ({ ...list, tracks: list.tracks.filter(entry => entry.id !== id) })),
+          reorder: (id, index) => modifyPlaylist(playlist.id, list => ({ ...list, tracks: move(list.tracks, id, index) })),
+          changeVisibility: () => changePlaylistVisibility(playlist), visibilityPending: visibilityPending === playlist.id,
+        }} />}
+      {page === 'public' && <PublicCatalog t={t} language={settings.language} open={id => go('public-playlist', id)} />}
+      {page === 'public-playlist' && <>
+        <button className="button text public-back" onClick={() => go('public')}><ArrowLeft size={17} />{publicPlaylistsTitle(t)}</button>
+        {publicPlaylist ? <PlaylistView playlist={publicPlaylist} t={t} search={search} setSearch={setSearch}
+          activeEntry={current?.playlistEntryId} info={info} color={settings.language}
+          play={id => playFrom(publicPlaylist, id)} shuffle={() => playFrom(publicPlaylist, undefined, true)} queueTrack={queueTrack} /> :
+          <p className="muted" role="status">{publicDetails?.id === selected ?
+            t('Ta playlista publiczna jest niedostępna.', 'This public playlist is unavailable.') :
+            t('Wczytywanie playlisty…', 'Loading playlist…')}</p>}
+      </>}
       {page === 'history' && <section className="standalone">
         <div className="section-heading"><h1>{t('Ostatnio grane','Recently played')}</h1></div>
         {!session.history.length && <p className="muted">{t('Historia tej sesji jest pusta.', 'This session has no history yet.')}</p>}
@@ -777,7 +848,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
             <a href={current.song.url} target="_blank" rel="noopener noreferrer" title={t('Otwórz oryginał','Open original')}
               aria-label={t('Otwórz oryginał','Open original')}><ExternalLink size={16} /></a>
           </div>
-          {youtubePending && <p className="muted">{caps.youtube ? t('Pobieranie danych YouTube…','Loading YouTube data…') :
+          {youtubePending && playerStatus !== 'failed' && <p className="muted">{caps.youtube || current.song.publicPlaylist ?
+            t('Pobieranie danych YouTube…','Loading YouTube data…') :
             t('Wymaga połączonego YouTube Data API.', 'Requires a connected YouTube Data API.')}</p>}
           {currentData?.status === 'preview' && <p className="muted">{t('Dostępny jest fragment utworu.','A preview of this track is available.')}</p>}
           {(playerStatus === 'blocked' || !sourceOpen) && <button className="button primary resume" onClick={togglePlayback}><Play size={16} />
@@ -823,7 +895,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
       <div className="player-main">
         <div className="player-buttons">
           <IconButton label={t('Losowo','Shuffle')} active={session.shuffle} pressed={session.shuffle} onClick={() =>
-            amendSession(old => setShuffle(old, stateRef.current.playlists.find(list => list.id === old.playlistId)))}><Shuffle size={18} /></IconButton>
+            amendSession(old => setShuffle(old, stateRef.current.playlists.find(list => list.id === old.playlistId) ??
+              (publicPlaylist?.id === old.playlistId ? publicPlaylist : undefined)))}><Shuffle size={18} /></IconButton>
           <IconButton label={t('Poprzedni utwór','Previous track')} disabled={!current} onClick={previous}><SkipBack size={20} fill="currentColor" /></IconButton>
           <IconButton label={playingLabel} disabled={!current && !session.upcoming.length} onClick={togglePlayback} className="main-play">
             {active ? <Pause size={21} fill="currentColor" /> : <Play size={21} fill="currentColor" />}</IconButton>
@@ -869,6 +942,16 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     {modal?.type === 'transfer' && <TransferDialog t={t} song={modal.song} info={info(modal.song)}
       lists={playlists.filter(list => !modal.move || list.id !== modal.playlist?.id)} close={() => setModal(undefined)}
       move={modal.move} submit={id => transfer(modal.song, id, modal.playlist, modal.move ? modal.entry : undefined)} />}
+    {modal?.type === 'publish' && <Dialog t={t} close={() => setModal(undefined)}
+      title={t('Opublikować playlistę?', 'Publish this playlist?')}>
+      <p>{t('Każdy będzie mógł zobaczyć nazwę, opis, okładkę i utwory tej playlisty oraz ją odtworzyć.',
+        'Anyone will be able to see the name, description, cover and tracks of this playlist and play it.')}</p>
+      <div className="dialog-actions">
+        <button className="button subtle" onClick={() => setModal(undefined)}>{t('Anuluj', 'Cancel')}</button>
+        <button className="button primary" onClick={() => setPlaylistVisibility(modal.playlist.id, true)}>
+          {t('Opublikuj', 'Publish')}</button>
+      </div>
+    </Dialog>}
     {modal?.type === 'delete' && <Dialog t={t} title={modal.playlist ? t('Usuń playlistę','Delete playlist') : modal.local ? t('Usuń dane lokalne','Delete local data') : t('Usuń konto','Delete account')}
       close={() => setModal(undefined)}>
       <p>{modal.playlist ? t('Usunąć playlistę „','Delete playlist “') + modal.playlist.name + '”?'
@@ -897,12 +980,56 @@ function trackCount(value: number, language: Settings['language']) {
     language === 'en' ? key === 'one' ? 'track' : 'tracks' : key === 'one' ? 'utwór' : key === 'few' ? 'utwory' : 'utworów')
 }
 
-function PlaylistView({ playlist, t, search, setSearch, activeEntry, info, color, play, shuffle, importList, refresh, refreshing, edit, removeList,
-  queueTrack, transfer, removeTrack, reorder }: {
-  playlist: Playlist; t: Translate; search: string; setSearch(value: string): void; activeEntry?: string
-  info(song: Song): Metadata | undefined; color: Settings['language']; play(id?: string): void; shuffle(): void; importList(): void
-  refresh(): void; refreshing: boolean; edit(): void; removeList(): void; queueTrack(song: Song, next?: boolean): void
+function PublicCatalog({ t, language, open }: { t: Translate; language: Settings['language']; open(id: string): void }) {
+  const [cards, setCards] = useState<PublicPlaylistCard[]>([])
+  const [request, setRequest] = useState({ offset: 0 })
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
+  const [hasMore, setHasMore] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    setError(false)
+    void fetchPublicPlaylists(request.offset, controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      setCards(previous => [...previous, ...result.filter(row => !previous.some(item => item.id === row.id))])
+      setHasMore(result.length === publicPlaylistPageSize)
+      setLoading(false)
+    }, () => {
+      if (controller.signal.aborted) return
+      setError(true)
+      setLoading(false)
+    })
+    return () => controller.abort()
+  }, [request])
+  return <section className="collection-section standalone">
+    <div className="section-heading"><h1>{publicPlaylistsTitle(t)}</h1></div>
+    {!loading && !error && !cards.length && <p className="muted">{t('Nie ma jeszcze publicznych playlist.', 'There are no public playlists yet.')}</p>}
+    {cards.length > 0 && <div className="collection">
+      {cards.map(card => <button className="collection-card" key={card.id} onClick={() => open(card.id)}>
+        <Cover image={card.cover} /><strong>{card.name}</strong><small>{trackCount(card.track_count, language)}</small>
+      </button>)}
+    </div>}
+    {loading && <p className="muted" role="status">{t('Wczytywanie publicznych playlist…', 'Loading public playlists…')}</p>}
+    {error && <div className="button-row public-catalog-actions">
+      <p className="muted" role="alert">{t('Nie udało się wczytać playlist.', 'Could not load playlists.')}</p>
+      <button className="button subtle" onClick={() => setRequest({ ...request })}>{t('Spróbuj ponownie', 'Retry')}</button>
+    </div>}
+    {hasMore && !loading && !error && <button className="button subtle public-catalog-actions"
+      onClick={() => setRequest({ offset: request.offset + publicPlaylistPageSize })}>{t('Pokaż więcej', 'Show more')}</button>}
+  </section>
+}
+
+type PlaylistActions = {
+  importList(): void; refresh(): void; refreshing: boolean; edit(): void; removeList(): void
   transfer(entry: Entry, move?: boolean): void; removeTrack(id: string): void; reorder(id: string, index: number): void
+  changeVisibility(): void; visibilityPending: boolean
+}
+
+function PlaylistView({ playlist, t, search, setSearch, activeEntry, info, color, play, shuffle, queueTrack, manage }: {
+  playlist: Playlist; t: Translate; search: string; setSearch(value: string): void; activeEntry?: string
+  info(song: Song): Metadata | undefined; color: Settings['language']; play(id?: string): void; shuffle(): void
+  queueTrack(song: Song, next?: boolean): void; manage?: PlaylistActions
 }) {
   const total = playlist.tracks.reduce((acc, entry) => acc + (info(entry.song)?.duration ?? 0), 0)
   const group = 'application/x-mixstream-playlist'
@@ -921,28 +1048,36 @@ function PlaylistView({ playlist, t, search, setSearch, activeEntry, info, color
         <div className="button-row">
           <button className="button primary" disabled={!playlist.tracks.length} onClick={() => play()}><Play size={17} fill="currentColor" />{t('Odtwórz','Play')}</button>
           <button className="button subtle" disabled={!playlist.tracks.length} onClick={shuffle}><Shuffle size={17} />{t('Losowo','Shuffle')}</button>
-          {!!playlist.imports?.length && <IconButton
-            label={refreshing ? t('Sprawdzam źródła', 'Checking sources') : t('Odśwież ze źródeł', 'Refresh from sources')}
-            disabled={refreshing} onClick={refresh}><RefreshCw size={17} /></IconButton>}
-          <Menu label={t('Opcje playlisty','Playlist options')} align="left" items={[
-            { label: t('Edytuj playlistę','Edit playlist'), action: edit, icon: <Pencil size={16} /> },
-            { label: t('Usuń playlistę','Delete playlist'), action: removeList, icon: <Trash2 size={16} /> },
-          ]} />
+          {manage && <>
+            <button type="button" className="button subtle playlist-visibility" onClick={manage.changeVisibility}>
+              {playlist.isPublic ? <LockKeyhole size={16} /> : <Globe size={16} />}
+              {playlist.isPublic ? t('Ustaw jako prywatną', 'Make private') : t('Ustaw jako publiczną', 'Make public')}
+            </button>
+            {!!playlist.imports?.length && <IconButton
+              label={manage.refreshing ? t('Sprawdzam źródła', 'Checking sources') : t('Odśwież ze źródeł', 'Refresh from sources')}
+              disabled={manage.refreshing} onClick={manage.refresh}><RefreshCw size={17} /></IconButton>}
+            <Menu label={t('Opcje playlisty','Playlist options')} align="left" items={[
+              { label: t('Edytuj playlistę','Edit playlist'), action: manage.edit, icon: <Pencil size={16} /> },
+              { label: t('Usuń playlistę','Delete playlist'), action: manage.removeList, icon: <Trash2 size={16} /> },
+            ]} />
+          </>}
         </div>
+        {manage?.visibilityPending && <p className="muted" role="status">
+          {t('Zmiana widoczności oczekuje na synchronizację.', 'The visibility change is waiting to sync.')}</p>}
       </div>
     </section>
     <div className="track-tools">
       <label className="search"><Search size={17} /><input type="search" aria-label={t('Szukaj utworów','Search tracks')}
         placeholder={t('Szukaj utworów…','Search tracks…')} value={search} onChange={event => setSearch(event.target.value)} /></label>
-      <button className="button subtle" onClick={importList}><Plus size={17} />{t('Importuj','Import')}</button>
+      {manage && <button className="button subtle" onClick={manage.importList}><Plus size={17} />{t('Importuj','Import')}</button>}
     </div>
     {tracks.length ? <>
       <div className="track-columns" aria-hidden="true"><span>#</span><span>{t('Utwór','Track')}</span><span>{t('Źródło','Source')}</span><Clock3 size={15} /><span /></div>
       <ol className="track-list">{tracks.map(({ entry, index, data }) =>
         <li key={entry.id} className={'track-row ' + (activeEntry === entry.id ? 'current' : '')}
           data-reorder-group={group} data-reorder-index={index}>
-          <div className="index"><span>{index + 1}</span><DragHandle group={group} onMove={to => reorder(entry.id, to)}
-            label={t('Przeciągnij, aby zmienić kolejność','Drag to reorder')} /></div>
+          <div className="index"><span>{index + 1}</span>{manage && <DragHandle group={group} onMove={to => manage.reorder(entry.id, to)}
+            label={t('Przeciągnij, aby zmienić kolejność','Drag to reorder')} />}</div>
           <button className="track-title" aria-current={activeEntry === entry.id ? 'true' : undefined} onClick={() => play(entry.id)}>
             <Cover image={data?.image} /><SongLabel song={entry.song} metadata={data} />
           </button>
@@ -951,16 +1086,20 @@ function PlaylistView({ playlist, t, search, setSearch, activeEntry, info, color
           <Menu label={t('Opcje utworu','Track options')} items={[
             { label: t('Odtwórz jako następny','Play next'), action: () => queueTrack(entry.song, true), icon: <ListEnd size={16} /> },
             { label: t('Dodaj do kolejki','Add to queue'), action: () => queueTrack(entry.song), icon: <ListPlus size={16} /> },
-            { label: t('Przesuń wyżej','Move up'), action: () => reorder(entry.id,index - 1), disabled: index === 0, icon: <ChevronUp size={16} /> },
-            { label: t('Przesuń niżej','Move down'), action: () => reorder(entry.id,index + 1), disabled: index === playlist.tracks.length - 1, icon: <ChevronDown size={16} /> },
-            { label: t('Kopiuj do playlisty','Copy to playlist'), action: () => transfer(entry), icon: <ListPlus size={16} /> },
-            { label: t('Przenieś do playlisty','Move to playlist'), action: () => transfer(entry, true), icon: <ListMusic size={16} /> },
-            { label: t('Usuń z playlisty','Remove from playlist'), action: () => removeTrack(entry.id), icon: <Trash2 size={16} /> },
+            ...(manage ? [
+              { label: t('Przesuń wyżej','Move up'), action: () => manage.reorder(entry.id,index - 1), disabled: index === 0, icon: <ChevronUp size={16} /> },
+              { label: t('Przesuń niżej','Move down'), action: () => manage.reorder(entry.id,index + 1), disabled: index === playlist.tracks.length - 1, icon: <ChevronDown size={16} /> },
+              { label: t('Kopiuj do playlisty','Copy to playlist'), action: () => manage.transfer(entry), icon: <ListPlus size={16} /> },
+              { label: t('Przenieś do playlisty','Move to playlist'), action: () => manage.transfer(entry, true), icon: <ListMusic size={16} /> },
+              { label: t('Usuń z playlisty','Remove from playlist'), action: () => manage.removeTrack(entry.id), icon: <Trash2 size={16} /> },
+            ] : []),
           ]} />
         </li>)}
       </ol>
     </> : <div className="empty-list"><Headphones size={27} />
-      <p>{query ? t('Brak pasujących utworów.', 'No matching tracks.') : t('Zaimportuj playlistę lub dodaj utwór z linku.', 'Import a playlist or add a track from a link.')}</p>
+      <p>{query ? t('Brak pasujących utworów.', 'No matching tracks.') : manage ?
+        t('Zaimportuj playlistę lub dodaj utwór z linku.', 'Import a playlist or add a track from a link.') :
+        t('Ta playlista jest pusta.', 'This playlist is empty.')}</p>
     </div>}
   </>
 }

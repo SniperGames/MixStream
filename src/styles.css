@@ -205,6 +205,9 @@ svg { flex-shrink: 0; }
 .home-hero p { color: #dad0e3; font-size: clamp(13px, 1.1cqw, 16px); max-width: 310px; }
 .home-actions { margin-top: 25px; }
 .home-actions .button { min-height: 46px; white-space: normal; }
+.public-back { margin-bottom: 12px; }
+.public-catalog-actions { margin-top: 12px; }
+.playlist-visibility { max-width: 100%; padding-block: 4px; white-space: normal; }
 .source-chips, .source-chips .platform { display: flex; align-items: center; gap: 7px; }
 .source-chips > span:not(.platform) { color: #c6b5d3; font-size: 12px; }
 .source-chips .platform { padding: 5px 8px; border-radius: 6px; border: 1px solid #615264; background: #291f32; font-size: 11px; }
@@ -500,7 +503,9 @@ progress { width: 100%; accent-color: var(--accent); }
   .sidebar { grid-area: 2 / 1; flex-direction: row; align-items: center; padding: 0 5px; border: 0; border-bottom: 1px solid var(--border); }
   .sidebar .brand,.sidebar-library { display: none; }
   .sidebar nav { display: flex; flex: 1; align-items: center; justify-content: space-around; }
-  .sidebar nav button,.settings-nav { display: flex; justify-content: center; gap: 4px; width: auto; margin: 0; padding: 0 5px; min-height: 34px; font-size: 10px; }
+  .sidebar nav button,.settings-nav { display: flex; justify-content: center; gap: 4px; width: auto; margin: 0; padding: 0 3px; min-height: 40px; font-size: 10px; text-align: center; }
+  .sidebar nav button { flex: 1 1 0; min-width: 0; flex-direction: column; gap: 2px; }
+  .settings-nav { flex-direction: column; gap: 2px; }
   .sidebar nav svg,.settings-nav svg { width: 14px; height: 14px; }
   .content { grid-area: 3 / 1; padding: 13px 10px; }
   .right-rail { display: none; }

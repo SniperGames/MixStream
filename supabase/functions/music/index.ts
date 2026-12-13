@@ -5,6 +5,7 @@ const youtubeKey = Deno.env.get('YOUTUBE_API_KEY')
 const soundId = Deno.env.get('SOUNDCLOUD_CLIENT_ID')
 const soundSecret = Deno.env.get('SOUNDCLOUD_CLIENT_SECRET')
 const videoId = /^[A-Za-z0-9_-]{11}$/
+const publicListId = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/
 const urn = /^(soundcloud:tracks:)?[0-9]{1,24}$/
 const playlistUrn = /^(soundcloud:playlists:)?[0-9]{1,24}$/
 const publicSound = (raw: unknown) => {
@@ -55,6 +56,40 @@ async function videos(ids: string[]) {
       madeForKids: row.status.madeForKids === true,
     },
   }))
+}
+
+type Video = Awaited<ReturnType<typeof videos>>[number]
+const publicVideos = new Map<string, { item?: Video; expires: number }>()
+
+async function publicPlaylistVideos(body: Record<string, unknown>) {
+  if (typeof body.playlist !== 'string' || !publicListId.test(body.playlist) || !Array.isArray(body.ids)) {
+    throw new HttpError(400, 'request')
+  }
+  const { data, error } = await admin.from('public_playlists').select('tracks').eq('id', body.playlist).maybeSingle()
+  if (error) throw new HttpError(502, 'upstream')
+  if (!data) throw new HttpError(404, 'unavailable')
+  const publishedIds = new Set((data.tracks as Rec[]).flatMap(entry =>
+    entry.song.source === 'youtube' ? [entry.song.id] : []))
+  const ids = [...new Set(body.ids.filter(id => typeof id === 'string' && videoId.test(id) && publishedIds.has(id)))].slice(0, 50)
+  const now = Date.now()
+  const missing = ids.filter(id => (publicVideos.get(id)?.expires ?? 0) <= now)
+  if (missing.length) {
+    // Guest lookups share a daily budget independently of each signed-in account.
+    const { data: allowed, error } = await admin.rpc('take_music_quota', {
+      owner_id: '00000000-0000-0000-0000-000000000001', cost: 1,
+    })
+    if (error) throw new HttpError(502, 'upstream')
+    if (!allowed) throw new HttpError(429, 'quota')
+    const found = new Map((await videos(missing)).map((item: Video) => [item.song.id, item]))
+    for (const id of missing) {
+      publicVideos.delete(id)
+      publicVideos.set(id, { item: found.get(id), expires: now + 24 * 60 * 60 * 1000 })
+    }
+    if (publicVideos.size > 2000) {
+      for (const id of [...publicVideos.keys()].slice(0, publicVideos.size - 2000)) publicVideos.delete(id)
+    }
+  }
+  return { items: ids.flatMap(id => publicVideos.get(id)?.item ?? []) }
 }
 
 let soundToken: { value: string; refresh?: string; expires: number } | undefined
@@ -163,4 +198,4 @@ Deno.serve(endpoint(async (body, userId) => {
     return { items: await videos(result.items.flatMap((row: Rec) => row.id?.videoId ?? [])) }
   }
   throw new HttpError(400, 'request')
-}))
+}, { name: 'publicPlaylistVideos', handle: publicPlaylistVideos }))

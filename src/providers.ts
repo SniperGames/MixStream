@@ -1,4 +1,4 @@
-import { cloudRequest, ServiceError } from './cloud'
+import { cloud, cloudRequest, ServiceError } from './cloud'
 import { coverUrl, parseSource, playlistSource, songKey, type Metadata, type Song, type SongInfo } from './model'
 
 export type Capabilities = { youtube: boolean; sound: boolean }
@@ -267,37 +267,62 @@ async function pages(request: Record<string, unknown>, progress: Progress, signa
 }
 
 export async function refreshMetadata(songs: Song[], host: HTMLElement, caps: Capabilities, publish: (items: SongInfo[]) => void, signal: AbortSignal) {
-  const ids = [...new Set(songs.filter(song => song.source === 'youtube').map(song => song.id))]
+  const youtubeSongs = songs.filter(song => song.source === 'youtube')
+  const publicYouTube = new Map<string, Song[]>()
   const sources = new Map<string, Set<string>>()
   for (const song of songs) {
+    if (song.source === 'youtube' && !caps.youtube && song.publicPlaylist) {
+      const tracks = publicYouTube.get(song.publicPlaylist) ?? []
+      tracks.push(song)
+      publicYouTube.set(song.publicPlaylist, tracks)
+    }
     if (song.source !== 'soundcloud') continue
     const url = song.origin ?? song.url
     const requested = sources.get(url) ?? new Set<string>()
     requested.add(songKey(song))
     sources.set(url, requested)
   }
-  const refreshYouTube = async () => {
-    if (!caps.youtube) return
-    for (let index = 0; index < ids.length && !signal.aborted; index += 50) {
-      const batch = ids.slice(index, index + 50)
-      const { items = [] } = await api({ action: 'youtubeVideos', ids: batch }, signal)
+  const refreshYouTube = async (tracks: Song[], publicPlaylist?: string) => {
+    for (let index = 0; index < tracks.length && !signal.aborted; index += 50) {
+      const batch = tracks.slice(index, index + 50)
+      const ids = batch.map(song => song.id)
+      let items: SongInfo[]
+      if (publicPlaylist && cloud) {
+        const { data, error } = await cloud.functions.invoke<Page>('music', {
+          body: { action: 'publicPlaylistVideos', playlist: publicPlaylist, ids }, signal,
+        })
+        if (error) throw new ServiceError('upstream')
+        items = data?.items ?? []
+      } else {
+        items = (await api({ action: 'youtubeVideos', ids }, signal)).items ?? []
+      }
+      if (signal.aborted) return
       const found = new Set(items.map(item => item.song.id))
-      const gone = songs.filter(song => song.source === 'youtube' && batch.includes(song.id) && !found.has(song.id))
+      const gone = batch.filter(song => !found.has(song.id))
       publish([...items, ...gone.map(song => ({
         song, metadata: { title: song.id, artist: '', duration: 0, status: 'unavailable' as const },
       }))])
     }
   }
   const refreshSoundCloud = async () => {
-    for (const [source, requested] of sources) {
-      if (signal.aborted) break
-      try {
-        const { items, widget } = await importSource(source, host, caps, () => {}, signal, { requested, publish })
-        if (!widget && !signal.aborted) publish(items.filter(item => requested.has(songKey(item.song))))
-      } catch { /* Individual items can still be resolved when playback starts. */ }
+    const groups = sources.entries()
+    async function readGroup() {
+      for (const [source, requested] of groups) {
+        if (signal.aborted) return
+        try {
+          const { items, widget } = await importSource(source, host, caps, () => {}, signal, { requested, publish })
+          if (!widget && !signal.aborted) publish(items.filter(item => requested.has(songKey(item.song))))
+        } catch { /* Individual items can still be resolved when playback starts. */ }
+      }
     }
+    const parallel = songs.some(song => song.source === 'soundcloud' && song.publicPlaylist) ? 3 : 1
+    await Promise.all(Array.from({ length: Math.min(parallel, sources.size) }, readGroup))
   }
-  await Promise.all([refreshYouTube(), refreshSoundCloud()])
+  const refreshGuestYouTube = async () => {
+    if (!cloud) return
+    for (const [playlist, tracks] of publicYouTube) await refreshYouTube(tracks, playlist)
+  }
+  await Promise.all([caps.youtube ? refreshYouTube(youtubeSongs) : refreshGuestYouTube(), refreshSoundCloud()])
 }
 
 export async function similar(song: Song, info: Metadata | undefined, caps: Capabilities) {

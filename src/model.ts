@@ -1,5 +1,5 @@
 export type Platform = 'youtube' | 'soundcloud'
-export type Song = { source: Platform; id: string; url: string; origin?: string }
+export type Song = { source: Platform; id: string; url: string; origin?: string; publicPlaylist?: string }
 export type Metadata = {
   title: string
   artist: string
@@ -12,7 +12,7 @@ export type SongInfo = { song: Song; metadata: Metadata }
 export type Entry = { id: string; song: Song }
 export type PlaylistImport = { url: string; seen: string[] }
 export type Playlist = {
-  id: string; name: string; description: string; cover: string; tracks: Entry[]; imports?: PlaylistImport[]
+  id: string; name: string; description: string; cover: string; tracks: Entry[]; imports?: PlaylistImport[]; isPublic?: boolean
 }
 export type QueueEntry = Entry & { playlistEntryId?: string; manual?: boolean; recommendation?: boolean }
 export type Session = {
@@ -43,6 +43,7 @@ export const initial = (): MusicState => ({
 })
 
 export const songKey = (song: Pick<Song, 'source' | 'id'>) => `${song.source}:${song.id}`
+export const isPublicPlaylistId = (id: string) => /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)
 export const makeEntry = (song: Song): Entry => ({ id: crypto.randomUUID(), song })
 export const makePlaylist = (name: string, description = '', cover = ''): Playlist =>
   ({ id: crypto.randomUUID(), name, description, cover, tracks: [], imports: [] })
@@ -231,7 +232,9 @@ export function normalizeState(raw: unknown): MusicState {
     const url = source.source === 'soundcloud' ? source.url : parsedUrl
     return {
       id: str(entry.id, 100),
-      song: { source: source.source, id, url, origin: origin?.source === 'soundcloud' ? origin.url : undefined },
+      song: { source: source.source, id, url, origin: origin?.source === 'soundcloud' ? origin.url : undefined,
+        publicPlaylist: typeof song.publicPlaylist === 'string' && isPublicPlaylistId(song.publicPlaylist)
+          ? song.publicPlaylist : undefined },
       playlistEntryId: str(entry.playlistEntryId, 100) || undefined,
       manual: entry.manual === true || undefined,
       recommendation: entry.recommendation === true || undefined,
@@ -253,7 +256,7 @@ export function normalizeState(raw: unknown): MusicState {
       }
       const imports = [...imported].map(([url, seen]) => ({ url, seen: [...seen] }))
       return { id: str(row.id, 100), name: str(row.name, 120), description: str(row.description, 1200),
-        cover: playlistCover(row.cover), tracks, imports }
+        cover: playlistCover(row.cover), tracks, imports, isPublic: row.isPublic === true || undefined }
     }).filter(row => row.id && row.name),
     session: {
       playlistId: str(session.playlistId, 100) || null, current: readEntry(session.current),

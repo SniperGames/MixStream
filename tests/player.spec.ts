@@ -246,6 +246,7 @@ test('keeps phone-sized controls when the browser requests a desktop viewport', 
 
 test('plays across providers and restores a reordered account queue in a second browser context', async ({ browser }) => {
   const account = 'de03e235-a33f-47b6-aed3-f2995fcbd493'
+  const publicId = 'c41b29ce-36aa-4ba8-a245-5cc1dcc4ae12'
   const youtubeCover = 'https://i.ytimg.com/s_p/PL_test_playlist/cover.jpg'
   const firstSong = {
     song: { source: 'youtube', id: '0123456789a', url: 'https://www.youtube.com/watch?v=0123456789a' },
@@ -259,13 +260,15 @@ test('plays across providers and restores a reordered account queue in a second 
     song: { source: 'youtube', id: '0123456789c', url: 'https://www.youtube.com/watch?v=0123456789c' },
     metadata: { ...firstSong.metadata, title: 'Video C' },
   }
-  let saved: { version: number; state: Record<string, unknown> } | undefined
-  const windows = await Promise.all([browser.newContext(), browser.newContext(devices['Pixel 7'])])
+  let saved: { version: number; state: { playlists: Array<{
+    id: string; name: string; description: string; cover: string; tracks: unknown[]; isPublic?: boolean
+  }> } } | undefined
+  const windows = await Promise.all([browser.newContext(), browser.newContext(devices['Pixel 7']), browser.newContext(devices['Pixel 7'])])
   try {
-    async function open(index: number) {
+    async function open(index: number, authenticated = true) {
       const page = await windows[index].newPage()
       await fakeSource(page)
-      await page.addInitScript(id => {
+      if (authenticated) await page.addInitScript(id => {
         if (!localStorage.getItem('sb-mixstream-test-auth-token')) localStorage.setItem('sb-mixstream-test-auth-token', JSON.stringify({
           access_token: 'fixture', refresh_token: 'fixture-refresh', token_type: 'bearer',
           expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600,
@@ -286,10 +289,22 @@ test('plays across providers and restores a reordered account queue in a second 
             return
           }
           if (body.action === 'youtubeVideos') {
+            expect(authenticated).toBe(true)
+            await send({ items: [firstSong, lastSong, singleSong].filter(item => body.ids.includes(item.song.id)) })
+            return
+          }
+          if (body.action === 'publicPlaylistVideos') {
+            expect(authenticated).toBe(false)
+            expect(body.playlist).toBe(publicId)
             await send({ items: [firstSong, lastSong, singleSong].filter(item => body.ids.includes(item.song.id)) })
             return
           }
           if (body.action === 'youtubePlaylistCover') { await send({ cover: youtubeCover }); return }
+        }
+        if (path === '/rest/v1/public_playlists') {
+          const playlist = saved?.state.playlists.find(item => item.isPublic)
+          await send(playlist ? [{ ...playlist, id: publicId, track_count: playlist.tracks.length }] : [])
+          return
         }
         if (path === '/rest/v1/music_state') { await send(saved ? [saved] : []); return }
         if (path === '/rest/v1/rpc/save_music_state') {
@@ -378,7 +393,7 @@ test('plays across providers and restores a reordered account queue in a second 
         `,
       }))
       await page.goto('/')
-      await expect(page.locator('.sync-status')).toHaveAttribute('data-status', 'synced')
+      await expect(page.locator('.sync-status')).toHaveAttribute('data-status', authenticated ? 'synced' : 'local')
       return page
     }
     const desktop = await open(0)
@@ -545,5 +560,31 @@ test('plays across providers and restores a reordered account queue in a second 
     await expect(dialog.getByRole('status')).toContainText('Dodano: 1')
     await dialog.getByRole('button', { name: 'Zamknij', exact: true }).last().click()
     await expect(desktop.locator('.track-row strong')).toHaveText(['Video A','Video B','Test 001','Video C'])
+    const guest = await open(2, false)
+    const guestCatalog = guest.getByRole('navigation').getByRole('button', { name: 'Publiczne playlisty', exact: true })
+    await guestCatalog.tap()
+    await expect(guest.getByText('Nie ma jeszcze publicznych playlist.')).toBeVisible()
+
+    await desktop.getByRole('button', { name: 'Ustaw jako publiczną' }).click()
+    await desktop.getByRole('dialog', { name: 'Opublikować playlistę?' }).getByRole('button', { name: 'Opublikuj' }).click()
+    await expect(desktop.locator('.sync-status')).toHaveAttribute('data-status', 'synced')
+    await guest.reload()
+    await guest.getByRole('button', { name: 'Moja playlista 4 utwory' }).tap()
+    await expect(guest.getByRole('heading', { name: 'Moja playlista', exact: true })).toBeVisible()
+    await expect(guest.getByRole('button', { name: 'Importuj', exact: true })).toHaveCount(0)
+    await expect(guest.getByRole('button', { name: 'Ustaw jako prywatną' })).toHaveCount(0)
+    await guest.getByRole('main').getByRole('button', { name: 'Odtwórz', exact: true }).tap()
+    await expect(guest.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeVisible()
+    await expect(guest.locator('.player-song strong')).toHaveText('Video A')
+    await guest.getByRole('button', { name: 'Test 001 Test Artist', exact: true }).tap()
+    await expect(guest.locator('.source-frame.soundcloud iframe')).toBeVisible()
+    await expect(guest.locator('.player-song strong')).toHaveText('Test 001')
+
+    await desktop.getByRole('button', { name: 'Ustaw jako prywatną' }).click()
+    await expect(desktop.locator('.sync-status')).toHaveAttribute('data-status', 'synced')
+    await guest.reload()
+    await expect(guest.getByText('Ta playlista publiczna jest niedostępna.')).toBeVisible()
+    await guestCatalog.tap()
+    await expect(guest.getByText('Nie ma jeszcze publicznych playlist.')).toBeVisible()
   } finally { await Promise.all(windows.map(window => window.close())) }
 })
