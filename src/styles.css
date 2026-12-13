@@ -203,7 +203,8 @@ svg { flex-shrink: 0; }
   margin: 17px 0 15px;
 }
 .home-hero p { color: #dad0e3; font-size: clamp(13px, 1.1cqw, 16px); max-width: 310px; }
-.home-hero .primary { margin-top: 25px; padding-inline: 16px; height: 46px; }
+.home-actions { margin-top: 25px; }
+.home-actions .button { min-height: 46px; white-space: normal; }
 .source-chips, .source-chips .platform { display: flex; align-items: center; gap: 7px; }
 .source-chips > span:not(.platform) { color: #c6b5d3; font-size: 12px; }
 .source-chips .platform { padding: 5px 8px; border-radius: 6px; border: 1px solid #615264; background: #291f32; font-size: 11px; }

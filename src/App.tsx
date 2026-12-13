@@ -654,7 +654,12 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
             <h1>{t('Jedna kolejka.\nDwa źródła.', 'One queue.\nTwo sources.')}</h1>
             <p>{t('Połącz playlisty z YouTube i SoundCloud i słuchaj ich w dowolnej kolejności.',
               'Combine YouTube and SoundCloud playlists and listen in any order.')}</p>
-            <button className="button primary" onClick={() => openImport()}><ArrowDownToLine size={18} />{t('Importuj playlistę', 'Import playlist')}</button>
+            <div className="button-row home-actions">
+              <button className="button primary" onClick={() => setModal({ type: 'playlist' })}>
+                <Plus size={18} />{t('Stwórz playlistę', 'Create playlist')}</button>
+              <button className="button subtle" onClick={() => openImport()}>
+                <ArrowDownToLine size={18} />{t('Importuj z linku', 'Import from link')}</button>
+            </div>
           </div>
         </section>
         <section className="collection-section"><div className="section-heading">

@@ -73,7 +73,7 @@ test('updates a linked playlist without restoring deleted entries or modifying i
   await page.route('https://soundcloud.com/oembed?**', route =>
     route.fulfill({ json: { thumbnail_url: soundCover } }))
   await page.goto('/')
-  await page.getByRole('button', { name: 'Importuj playlistę', exact: true }).click()
+  await page.getByRole('button', { name: 'Importuj z linku', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('textbox').fill('https://soundcloud.com/mixstream-test/sets/long')
   await dialog.getByRole('button', { name: 'Importuj', exact: true }).click()
@@ -109,7 +109,7 @@ test('updates a linked playlist without restoring deleted entries or modifying i
 test('imports 114 ordered entries and keeps playlist independent from queue changes and reload', async ({ page }) => {
   await fakeSource(page, true)
   await page.goto('/')
-  await page.getByRole('button', { name: 'Importuj playlistę', exact: true }).click()
+  await page.getByRole('button', { name: 'Importuj z linku', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('textbox').fill('https://soundcloud.com/mixstream-test/sets/long')
   await dialog.getByRole('button', { name: 'Importuj', exact: true }).click()
@@ -148,7 +148,7 @@ test('shows ready SoundCloud titles while other tracks load, then reuses details
   try {
     await fakeSource(page, true, 4)
     await page.goto('/')
-    await page.getByRole('button', { name: 'Importuj playlistę', exact: true }).tap()
+    await page.getByRole('button', { name: 'Importuj z linku', exact: true }).tap()
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('textbox').fill('https://soundcloud.com/mixstream-test/sets/long')
     await dialog.getByRole('button', { name: 'Importuj', exact: true }).tap()
@@ -181,7 +181,7 @@ test('shows ready SoundCloud titles while other tracks load, then reuses details
 test('creates a playlist and opens queue on a narrow touch viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
-  await page.getByRole('button', { name: 'Nowa playlista', exact: true }).last().click()
+  await page.getByRole('button', { name: 'Stwórz playlistę', exact: true }).click()
   await page.getByLabel('Nazwa', { exact: true }).fill('Mobilna')
   await page.getByRole('button', { name: 'Zapisz', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Mobilna' })).toBeVisible()
@@ -255,6 +255,10 @@ test('plays across providers and restores a reordered account queue in a second 
     song: { source: 'youtube', id: '0123456789b', url: 'https://www.youtube.com/watch?v=0123456789b' },
     metadata: { ...firstSong.metadata, title: 'Video B' },
   }
+  const singleSong = {
+    song: { source: 'youtube', id: '0123456789c', url: 'https://www.youtube.com/watch?v=0123456789c' },
+    metadata: { ...firstSong.metadata, title: 'Video C' },
+  }
   let saved: { version: number; state: Record<string, unknown> } | undefined
   const windows = await Promise.all([browser.newContext(), browser.newContext(devices['Pixel 7'])])
   try {
@@ -281,7 +285,10 @@ test('plays across providers and restores a reordered account queue in a second 
             await send(body.next ? { items: [lastSong], total: 2 } : { items: [firstSong], next: 'page-two', total: 2 })
             return
           }
-          if (body.action === 'youtubeVideos') { await send({ items: [firstSong, lastSong] }); return }
+          if (body.action === 'youtubeVideos') {
+            await send({ items: [firstSong, lastSong, singleSong].filter(item => body.ids.includes(item.song.id)) })
+            return
+          }
           if (body.action === 'youtubePlaylistCover') { await send({ cover: youtubeCover }); return }
         }
         if (path === '/rest/v1/music_state') { await send(saved ? [saved] : []); return }
@@ -375,7 +382,7 @@ test('plays across providers and restores a reordered account queue in a second 
       return page
     }
     const desktop = await open(0)
-    await desktop.getByRole('button', { name: 'Importuj playlistę', exact: true }).click()
+    await desktop.getByRole('button', { name: 'Importuj z linku', exact: true }).click()
     const dialog = desktop.getByRole('dialog')
     await dialog.getByRole('textbox').fill('https://www.youtube.com/playlist?list=PL_test_playlist')
     await dialog.getByRole('button', { name: 'Importuj', exact: true }).click()
@@ -532,5 +539,11 @@ test('plays across providers and restores a reordered account queue in a second 
     await expect(desktop.locator('.sync-status')).toHaveAttribute('data-status', 'synced')
     await desktop.locator('.sidebar-library').getByRole('button', { name: 'Moja playlista', exact: true }).click()
     await expect(desktop.locator('.playlist-cover img')).toHaveAttribute('src', uploaded)
+    await desktop.locator('main').getByRole('button', { name: 'Importuj', exact: true }).click()
+    await dialog.getByRole('textbox').fill(singleSong.song.url)
+    await dialog.getByRole('button', { name: 'Importuj', exact: true }).click()
+    await expect(dialog.getByRole('status')).toContainText('Dodano: 1')
+    await dialog.getByRole('button', { name: 'Zamknij', exact: true }).last().click()
+    await expect(desktop.locator('.track-row strong')).toHaveText(['Video A','Video B','Test 001','Video C'])
   } finally { await Promise.all(windows.map(window => window.close())) }
 })
