@@ -1,6 +1,7 @@
 import { createClient, type Session as AccountSession } from '@supabase/supabase-js'
 import { useEffect, useRef, useState } from 'react'
 import { initial, normalizeState, type MusicState } from './model'
+import { forgetTrackCache } from './track-cache'
 
 const url = import.meta.env.VITE_SUPABASE_URL
 const publicKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
@@ -36,6 +37,7 @@ function read(id: string): Local {
 
 export function forget(id: string) {
   try { localStorage.removeItem(localKey(id)) } catch { /* Storage is optional. */ }
+  forgetTrackCache(id)
 }
 
 export function useAccount() {

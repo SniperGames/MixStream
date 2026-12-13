@@ -32,7 +32,13 @@ async function fakeSource(page: Page, sparse = false, initialCount = rows.length
         const items = isPlaylist && ${sparse} ? full.map((row, index) => index < 2 ? row : { id: row.id, policy: 'ALLOW' }) : full;
         let position = 0;
         const instance = {
-          bind(name, next) { callbacks[name] = next; if (name === 'READY') setTimeout(next, 20); },
+          bind(name, next) {
+            callbacks[name] = next;
+            if (name !== 'READY') return;
+            if (trackId && sessionStorage.getItem('mixstream-delay-sound-tracks')) {
+              window.addEventListener('mixstream-release-sound-tracks', () => callbacks[name]?.(), { once: true });
+            } else setTimeout(next, 20);
+          },
           unbind(name) { delete callbacks[name]; },
           getSounds(cb) { cb(items); },
           getCurrentSound(cb) { cb(items[0]); },
@@ -124,6 +130,41 @@ test('imports 114 ordered entries and keeps playlist independent from queue chan
   await page.getByRole('button', { name: 'Zamknij kolejkę' }).click()
   await page.locator('.sidebar-library').getByRole('button', { name: 'Moja playlista' }).click()
   await expect(page.locator('.track-row')).toHaveCount(114)
+})
+
+test('shows ready SoundCloud titles while other tracks load, then reuses details after reload', async ({ browser }) => {
+  const page = await browser.newPage(devices['Pixel 7'])
+  try {
+    await fakeSource(page, true, 4)
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Importuj playlistę', exact: true }).tap()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('textbox').fill('https://soundcloud.com/mixstream-test/sets/long')
+    await dialog.getByRole('button', { name: 'Importuj', exact: true }).tap()
+    await expect(dialog.getByRole('status')).toContainText('Dodano: 4')
+    await dialog.getByRole('button', { name: 'Zamknij', exact: true }).last().tap()
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('mixstream-fixture-cold-cache')) localStorage.removeItem('mixstream.track-details.v1.guest')
+    })
+    await page.evaluate(() => {
+      sessionStorage.setItem('mixstream-fixture-cold-cache', 'true')
+      sessionStorage.setItem('mixstream-delay-sound-tracks', 'true')
+    })
+    const names = page.locator('.track-row strong')
+    const openPlaylist = () => page.getByRole('button', { name: 'Moja playlista 4 utwory', exact: true }).tap()
+    await page.reload()
+    await openPlaylist()
+    await expect(names).toHaveText(['Test 001', 'Test 002', 'track 3', 'track 4'])
+    await expect(page.locator('.metadata-probe iframe')).toHaveCount(2)
+    await page.evaluate(() => {
+      sessionStorage.removeItem('mixstream-fixture-cold-cache')
+      window.dispatchEvent(new Event('mixstream-release-sound-tracks'))
+    })
+    await expect(names).toHaveText(['Test 001', 'Test 002', 'Test 003', 'Test 004'])
+    await page.reload()
+    await openPlaylist()
+    await expect(names).toHaveText(['Test 001', 'Test 002', 'Test 003', 'Test 004'])
+  } finally { await page.close() }
 })
 
 test('creates a playlist and opens queue on a narrow touch viewport', async ({ page }) => {

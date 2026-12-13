@@ -10,7 +10,7 @@ export const APP_NAME = 'MixStream'
 
 export function Cover({ image, className = '' }: { image?: string; className?: string }) {
   return <div className={'cover ' + className}>
-    {image && <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer"
+    {image && <img src={image} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
       onError={event => { event.currentTarget.hidden = true }} />}
     <AudioLines aria-hidden="true" />
   </div>

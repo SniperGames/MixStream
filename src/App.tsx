@@ -12,6 +12,7 @@ import {
 } from './model'
 import { type Capabilities, importSource, refreshMetadata, similar } from './providers'
 import { SourcePlayer, type Adapter, type SourceStatus } from './player'
+import { readTrackCache, writeTrackCache } from './track-cache'
 import { APP_NAME, Cover, Dialog, DragHandle, IconButton, Menu, PlatformTag, QueuePanel,
   SongLabel, type Translate } from './ui'
 
@@ -55,7 +56,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [caps, setCaps] = useState(noCapabilities)
-  const [metadata, setMetadata] = useState<Record<string, Metadata>>({})
+  const cacheOwner = accountId ?? 'guest'
+  const [metadata, setMetadata] = useState(() => readTrackCache(cacheOwner))
   const [refreshing, setRefreshing] = useState<string[]>([])
   const refreshRequests = useRef(new Map<string, AbortController>())
   const lastChecks = useRef(new Map<string, number>())
@@ -91,10 +93,11 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     setErrorNotice(error)
     toastTimer.current = setTimeout(() => setNotice(''), error ? 10000 : 4500)
   }
-  function info(song: Song) { return metadata[songKey(song)] }
+  function info(song: Song) { return metadata[songKey(song)]?.value }
   function publish(items: SongInfo[]) {
     if (!items.length) return
-    const entries = Object.fromEntries(items.map(item => [songKey(item.song), item.metadata]))
+    const savedAt = Date.now()
+    const entries = Object.fromEntries(items.map(item => [songKey(item.song), { value: item.metadata, savedAt }]))
     metadataRef.current = { ...metadataRef.current, ...entries }
     setMetadata(metadataRef.current)
   }
@@ -139,18 +142,29 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   }, [status, playerStatus, stateRef])
 
   useEffect(() => {
+    const write = () => writeTrackCache(cacheOwner, metadataRef.current)
+    const timer = setTimeout(write, 700)
+    window.addEventListener('pagehide', write)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('pagehide', write)
+    }
+  }, [cacheOwner, metadata])
+
+  useEffect(() => {
     const controller = new AbortController()
     const songRefs = new Map<string, Song>()
     const add = (song: Song) => { if (!metadataRef.current[songKey(song)]) songRefs.set(songKey(song), song) }
     if (current) add(current.song)
-    playlists.forEach(list => list.tracks.forEach(entry => add(entry.song)))
+    if (page === 'playlist') playlist?.tracks.forEach(entry => add(entry.song))
     session.upcoming.forEach(entry => add(entry.song))
-    session.history.forEach(entry => add(entry.song))
+    if (open || page === 'history') session.history.slice().reverse().forEach(entry => add(entry.song))
+    playlists.forEach(list => { if (list.tracks[0]) add(list.tracks[0].song) })
     if (songRefs.size && soundHost.current) {
       void refreshMetadata([...songRefs.values()], soundHost.current, caps, publish, controller.signal).catch(() => {})
     }
     return () => controller.abort()
-  }, [caps, current, playlists, session.upcoming, session.history])
+  }, [caps, current, open, page, playlist, playlists, session.upcoming, session.history])
 
   useEffect(() => {
     const save = () => {
@@ -242,7 +256,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     if (upcoming !== live) { activate(upcoming); return }
     if (reason === 'finish' && latest.settings.autoplay && possibleRecommendation && live.current && !live.cleared) {
       const ownTransition = ++transition.current
-      const recommendations = await similar(live.current.song, metadataRef.current[songKey(live.current.song)], caps)
+      const recommendations = await similar(live.current.song, metadataRef.current[songKey(live.current.song)]?.value, caps)
       if (ownTransition !== transition.current || !stateRef.current.settings.autoplay) return
       const recent = new Set([live.current, ...live.history.slice(-100)].map(entry => songKey(entry.song)))
       const newTracks = recommendations.filter(item => !recent.has(songKey(item.song)))
@@ -406,7 +420,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
         if (signal.aborted) return
         lastChecks.current.set(id + source.url, Date.now())
         try {
-          const result = await importSource(source.url, soundHost.current, caps, () => {}, signal, new Set(source.seen))
+          const result = await importSource(source.url, soundHost.current, caps, () => {}, signal, { known: new Set(source.seen) })
           if (signal.aborted) return
           const items = result.items.filter(item => item.metadata.status !== 'unavailable')
           publish(items)
@@ -530,11 +544,15 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
       trackTime(0)
       setDuration(0)
       update(initial)
+      metadataRef.current = {}
+      setMetadata(metadataRef.current)
       forget('guest')
       go('home')
     } else if (accountId) {
       try {
         await cloudRequest('delete-account', { confirm: true })
+        metadataRef.current = {}
+        setMetadata(metadataRef.current)
         forget(accountId)
         await cloud?.auth.signOut({ scope: 'local' })
       } catch (error) { notify(message(error, t), true); return }

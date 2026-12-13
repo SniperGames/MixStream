@@ -140,19 +140,28 @@ async function readSoundWidget(url: string, host: HTMLElement, signal?: AbortSig
 }
 
 type ImportResult = { items: SongInfo[]; skipped: number; widget?: boolean; playlistUrl?: string }
+type ImportOptions = {
+  known?: ReadonlySet<string>
+  requested?: ReadonlySet<string>
+  publish?: (items: SongInfo[]) => void
+}
 async function widgetImport(url: string, host: HTMLElement, progress: Progress,
-  signal?: AbortSignal, known?: ReadonlySet<string>): Promise<ImportResult> {
+  signal?: AbortSignal, options?: ImportOptions): Promise<ImportResult> {
   const rows = await readSoundWidget(url, host, signal)
+  signal?.throwIfAborted()
   if (!rows.length) throw new ServiceError('unavailable')
   const total = Math.max(rows.length, ...rows.map(row => row?.track_count ?? 0))
-  const alreadyKnown = rows.map(row => {
+  const omit = rows.map(row => {
     const id = soundId(row)
-    return !!(id && known?.has(songKey({ source: 'soundcloud', id: 'soundcloud:tracks:' + id })))
+    if (!id) return false
+    const key = songKey({ source: 'soundcloud', id: 'soundcloud:tracks:' + id })
+    return options?.known?.has(key) || (options?.requested && !options.requested.has(key))
   })
-  const resolved = rows.map((row, index) => alreadyKnown[index] ? null : soundInfo(row, url))
+  const resolved = rows.map((row, index) => omit[index] ? null : soundInfo(row, url))
+  options?.publish?.(resolved.filter(item => item !== null))
   const pending = rows.flatMap((row, index) => {
     const id = soundId(row)
-    if (!id || alreadyKnown[index] || resolved[index] || row?.playable === false ||
+    if (!id || omit[index] || resolved[index] || row?.playable === false ||
       row?.policy === 'BLOCK' || row?.access === 'blocked') return []
     return [{ id, index }]
   })
@@ -169,7 +178,10 @@ async function widgetImport(url: string, host: HTMLElement, progress: Progress,
       try {
         const [row] = await readSoundWidget('https://api.soundcloud.com/tracks/' + id, host, signal, true)
         const item = soundInfo(row ?? null, url)
-        if (item?.song.id === 'soundcloud:tracks:' + id) resolved[index] = item
+        if (item?.song.id === 'soundcloud:tracks:' + id && !signal?.aborted) {
+          resolved[index] = item
+          options?.publish?.([item])
+        }
       } catch {
         signal?.throwIfAborted()
       }
@@ -179,7 +191,7 @@ async function widgetImport(url: string, host: HTMLElement, progress: Progress,
   await Promise.all(Array.from({ length: Math.min(6, pending.length) }, loadMissing))
   const items = resolved.filter(item => item !== null)
   return {
-    items, skipped: total - items.length - alreadyKnown.filter(Boolean).length,
+    items, skipped: total - items.length - omit.filter(Boolean).length,
     widget: true, playlistUrl: playlistSource(url, total > 1),
   }
 }
@@ -187,14 +199,14 @@ async function widgetImport(url: string, host: HTMLElement, progress: Progress,
 const api = (body: Record<string, unknown>, signal?: AbortSignal) => cloudRequest<Page>('music', body, signal)
 
 export async function importSource(
-  value: string, host: HTMLElement, caps: Capabilities, progress: Progress, signal?: AbortSignal, known?: ReadonlySet<string>,
+  value: string, host: HTMLElement, caps: Capabilities, progress: Progress, signal?: AbortSignal, options?: ImportOptions,
 ): Promise<ImportResult> {
   const parsed = parseSource(value)
   if (!parsed) throw new ServiceError('url')
   if (parsed.source === 'soundcloud') {
     const link = new URL(parsed.url)
     if (link.searchParams.has('secret_token') || /\/s-[\w-]+/.test(link.pathname)) throw new ServiceError('privateSound')
-    if (!caps.sound) return widgetImport(parsed.url, host, progress, signal, known)
+    if (!caps.sound) return widgetImport(parsed.url, host, progress, signal, options)
     try {
       const resolved = await api({ action: 'soundResolve', url: parsed.url }, signal)
       if (!resolved.playlist) return { items: resolved.items ?? [], skipped: 0 }
@@ -203,7 +215,7 @@ export async function importSource(
         items: result.items.map(item => ({ ...item, song: { ...item.song, origin: parsed.url } })) }
     } catch (error) {
       if (signal?.aborted || (error instanceof ServiceError && error.code === 'quota')) throw error
-      return widgetImport(parsed.url, host, progress, signal, known)
+      return widgetImport(parsed.url, host, progress, signal, options)
     }
   }
   if (!caps.youtube) throw new ServiceError('youtubeConfig')
@@ -234,7 +246,14 @@ async function pages(request: Record<string, unknown>, progress: Progress, signa
 
 export async function refreshMetadata(songs: Song[], host: HTMLElement, caps: Capabilities, publish: (items: SongInfo[]) => void, signal: AbortSignal) {
   const ids = [...new Set(songs.filter(song => song.source === 'youtube').map(song => song.id))]
-  const sources = [...new Set(songs.filter(song => song.source === 'soundcloud').map(song => song.origin ?? song.url))]
+  const sources = new Map<string, Set<string>>()
+  for (const song of songs) {
+    if (song.source !== 'soundcloud') continue
+    const url = song.origin ?? song.url
+    const requested = sources.get(url) ?? new Set<string>()
+    requested.add(songKey(song))
+    sources.set(url, requested)
+  }
   const refreshYouTube = async () => {
     if (!caps.youtube) return
     for (let index = 0; index < ids.length && !signal.aborted; index += 50) {
@@ -248,11 +267,11 @@ export async function refreshMetadata(songs: Song[], host: HTMLElement, caps: Ca
     }
   }
   const refreshSoundCloud = async () => {
-    for (const source of sources) {
+    for (const [source, requested] of sources) {
       if (signal.aborted) break
       try {
-        const { items } = await importSource(source, host, caps, () => {}, signal)
-        publish(items)
+        const { items, widget } = await importSource(source, host, caps, () => {}, signal, { requested, publish })
+        if (!widget && !signal.aborted) publish(items.filter(item => requested.has(songKey(item.song))))
       } catch { /* Individual items can still be resolved when playback starts. */ }
     }
   }
