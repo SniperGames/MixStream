@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, devices, type Page } from '@playwright/test'
 
 const rows = Array.from({ length: 114 }, (_, index) => ({
   id: index + 10, title: 'Test ' + String(index + 1).padStart(3, '0'),
@@ -149,7 +149,7 @@ test('plays across providers and restores a reordered account queue in a second 
     metadata: { ...firstSong.metadata, title: 'Video B' },
   }
   let saved: { version: number; state: Record<string, unknown> } | undefined
-  const windows = await Promise.all([browser.newContext(), browser.newContext()])
+  const windows = await Promise.all([browser.newContext(), browser.newContext(devices['Pixel 7'])])
   try {
     async function open(index: number) {
       const page = await windows[index].newPage()
@@ -186,11 +186,15 @@ test('plays across providers and restores a reordered account queue in a second 
         }
         await route.abort()
       })
+      await page.route('https://www.youtube-nocookie.com/embed/**', route =>
+        route.fulfill({ contentType: 'text/html', body: '<title>YouTube test embed</title>' }))
       await page.route('https://www.youtube.com/iframe_api', route => route.fulfill({
         contentType: 'application/javascript',
         body: `
           let blockNextHiddenPlay = false;
+          let failedPlaylistLoads = 0;
           window.addEventListener('mixstream-fixture-block-autoplay', () => { blockNextHiddenPlay = true; });
+          window.addEventListener('mixstream-fixture-fail-load', event => { failedPlaylistLoads = event.detail; });
           window.YT = { Player: class {
             constructor(element, configuration) {
               this.element = element;
@@ -221,7 +225,14 @@ test('plays across providers and restores a reordered account queue in a second 
               this.index = index;
               this.element.dataset.loads = String(++this.loads);
             }
-            loadPlaylist(ids, index, startSeconds) { this.cuePlaylist(ids, index, startSeconds); this.playVideo(); }
+            loadPlaylist(ids, index, startSeconds) {
+              if (failedPlaylistLoads > 0) {
+                failedPlaylistLoads--;
+                throw new DOMException('The embedded player lost its frame', 'InvalidStateError');
+              }
+              this.cuePlaylist(ids, index, startSeconds);
+              this.playVideo();
+            }
             getPlaylist() { return this.ids; }
             getPlaylistIndex() { return this.index; }
             playVideo() {
@@ -252,7 +263,7 @@ test('plays across providers and restores a reordered account queue in a second 
         `,
       }))
       await page.goto('/')
-      await expect(page.getByText('Zsynchronizowano', { exact: true })).toBeVisible()
+      await expect(page.locator('.sync-status')).toHaveAttribute('data-status', 'synced')
       return page
     }
     const desktop = await open(0)
@@ -285,7 +296,7 @@ test('plays across providers and restores a reordered account queue in a second 
     await expect(desktop.getByText('Zsynchronizowano', { exact: true })).toBeVisible()
     await desktop.evaluate(() => sessionStorage.setItem('mixstream-fixture-restore-error', '1'))
     await desktop.reload()
-    const frame = desktop.locator('.source-frame.youtube > div')
+    const frame = desktop.locator('.source-frame.youtube iframe')
     const controls = desktop.getByRole('contentinfo')
     const play = controls.getByRole('button', { name: 'Odtwórz', exact: true })
     await expect(frame).toHaveAttribute('data-loads', '1')
@@ -329,7 +340,6 @@ test('plays across providers and restores a reordered account queue in a second 
     await desktop.getByRole('slider', { name: 'Pozycja odtwarzania' }).fill('157')
     await expect(desktop.getByText('Zsynchronizowano', { exact: true })).toBeVisible()
     const mobile = await open(1)
-    await mobile.setViewportSize({ width: 390, height: 844 })
     await mobile.getByRole('button', { name: 'Kolejka odtwarzania', exact: true }).click()
     const synced = mobile.getByRole('region', { name: 'Kolejka odtwarzania' })
     await expect(synced.locator('.queue-row strong')).toHaveText(['Video A', 'Video B', 'Video A', 'Test 001', 'Video B'])
@@ -337,7 +347,8 @@ test('plays across providers and restores a reordered account queue in a second 
     const mobilePause = mobile.getByRole('button', { name: 'Wstrzymaj', exact: true })
     await mobile.getByRole('contentinfo').getByRole('button', { name: 'Odtwórz', exact: true }).click()
     await expect(mobilePause).toBeVisible()
-    const preparedYouTube = mobile.locator('.source-frame.youtube > div')
+    await expect.poll(() => mobile.evaluate(() => navigator.mediaSession.playbackState)).toBe('playing')
+    const preparedYouTube = mobile.locator('.source-frame.youtube iframe')
     await expect(preparedYouTube).toHaveAttribute('data-loads', '1')
     await expect(preparedYouTube).toBeHidden()
     await preparedYouTube.evaluate(element => element.setAttribute('data-fixture-prepared', 'true'))
@@ -347,6 +358,7 @@ test('plays across providers and restores a reordered account queue in a second 
     await expect(synced.locator('.current strong')).toHaveText('Video B')
     await expect(mobile.locator('.source-frame.youtube')).toBeVisible()
     await expect(mobilePause).toBeVisible()
+    await expect.poll(() => mobile.evaluate(() => navigator.mediaSession.playbackState)).toBe('none')
     await expect(preparedYouTube).toHaveAttribute('data-fixture-prepared', 'true')
     await expect(preparedYouTube).toHaveAttribute('data-loads', '1')
 
@@ -356,8 +368,29 @@ test('plays across providers and restores a reordered account queue in a second 
     await mobile.evaluate(() => window.dispatchEvent(new Event('mixstream-fixture-block-autoplay')))
     await finishSound()
     await expect(synced.locator('.current strong')).toHaveText('Video B')
-    await expect(mobile.getByRole('button', { name: 'Wznów odtwarzanie', exact: true })).toBeVisible()
+    await expect(mobile.locator('.now-card').getByRole('button', { name: 'Wznów odtwarzanie', exact: true })).toBeVisible()
     await switchTab(mobile, false)
     await expect(mobilePause).toBeVisible()
+
+    await synced.getByRole('button', { name: 'Zamknij kolejkę' }).tap()
+    await mobile.getByRole('button', { name: 'Biblioteka', exact: true }).tap()
+    await mobile.getByRole('button', { name: 'Moja playlista 3 utwory' }).tap()
+    const trackA = mobile.getByRole('button', { name: 'Video A Producer', exact: true })
+    const failLoads = (count: number) => mobile.evaluate(detail =>
+      window.dispatchEvent(new CustomEvent('mixstream-fixture-fail-load', { detail })), count)
+    await preparedYouTube.evaluate(element => element.setAttribute('data-before-reconnect', 'true'))
+    await failLoads(1)
+    await trackA.tap()
+    await expect(preparedYouTube).not.toHaveAttribute('data-before-reconnect', 'true')
+    await expect(mobilePause).toBeVisible()
+    await expect(mobile.locator('.player-song strong')).toHaveText('Video A')
+    await expect(preparedYouTube).toHaveAttribute('allow', /autoplay/)
+    await failLoads(2)
+    await trackA.tap()
+    await expect(mobile.getByRole('heading', { name: 'Moja playlista', exact: true })).toBeVisible()
+    await expect(mobile.locator('.player-song strong')).toHaveText('Video A')
+    await mobile.locator('.now-card').getByRole('button', { name: 'Spróbuj ponownie', exact: true }).tap()
+    await expect(mobilePause).toBeVisible()
+    await expect(mobile.locator('.player-song strong')).toHaveText('Video A')
   } finally { await Promise.all(windows.map(window => window.close())) }
 })

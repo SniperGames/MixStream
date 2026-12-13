@@ -11,7 +11,7 @@ import {
   type QueueEntry, type Session, type Settings, type Song, type SongInfo,
 } from './model'
 import { type Capabilities, importSource, refreshMetadata, similar } from './providers'
-import { SourcePlayer, type Adapter } from './player'
+import { SourcePlayer, type Adapter, type SourceStatus } from './player'
 import { APP_NAME, Cover, Dialog, DragHandle, IconButton, Menu, PlatformTag, QueuePanel,
   SongLabel, type Translate } from './ui'
 
@@ -20,7 +20,7 @@ type Modal = { type: 'playlist'; playlist?: Playlist } |
   { type: 'import'; destination?: string; queue?: boolean } |
   { type: 'transfer'; song: Song; playlist?: Playlist; entry?: Entry; move?: boolean } |
   { type: 'delete'; playlist?: Playlist; local?: boolean }
-type PlayerStatus = 'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'blocked' | 'ended' | 'error'
+type PlayerStatus = 'idle' | 'loading' | SourceStatus
 const noCapabilities: Capabilities = { youtube: false, sound: false }
 const playlistRefreshInterval = 15 * 60 * 1000
 
@@ -65,6 +65,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   const [position, setPosition] = useState(session.position)
   const [duration, setDuration] = useState(0)
   const [sourceOpen, setSourceOpen] = useState(settings.restore && !!session.current)
+  const [sourceVersion, setSourceVersion] = useState(0)
+  const reconnected = useRef<string | undefined>(undefined)
   const autoStart = useRef(false)
   const restoredSession = useRef(true)
   const adapter = useRef<Adapter | null>(null)
@@ -188,7 +190,9 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
 
   function activate(next: Session, autoplay = true) {
     transition.current++
-    adapter.current?.pause()
+    const controls = adapter.current
+    controls?.pause()
+    if (controls && !adapter.current) setSourceVersion(version => version + 1)
     restoredSession.current = false
     autoStart.current = autoplay
     amendSession(() => next)
@@ -263,6 +267,11 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     const live = stateRef.current.session
     if (active) { adapter.current?.pause(); return }
     if (!live.current) { void next('manual'); return }
+    if (playerStatus === 'failed') {
+      autoStart.current = true
+      setPlayerStatus('loading')
+      return
+    }
     if (playerStatus === 'error') {
       fails.current.clear()
       activate({ ...live, current: { ...live.current, id: crypto.randomUUID() } })
@@ -296,9 +305,22 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     setDuration(info(next.current!.song)?.duration ?? 0)
   }
 
-  function onPlayerStatus(value: Exclude<PlayerStatus,'idle'|'loading'>) {
+  function onPlayerStatus(value: SourceStatus) {
+    if (value === 'failed' && (playerStatus === 'loading' || playerStatus === 'ready') &&
+        autoStart.current && !document.hidden) {
+      const entryId = stateRef.current.session.current?.id
+      if (entryId && reconnected.current !== entryId) {
+        reconnected.current = entryId
+        setSourceVersion(version => version + 1)
+        setPlayerStatus('loading')
+        return
+      }
+    }
     setPlayerStatus(value)
-    if (value === 'playing') fails.current.clear()
+    if (value === 'playing') {
+      reconnected.current = undefined
+      fails.current.clear()
+    }
     if (value === 'paused') savePosition(clock.current)
     if (value === 'ended') void next('finish')
     if (value === 'error') {
@@ -356,9 +378,10 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     }
   }, [current?.id, current?.song.source, currentData, sourceOpen])
   useEffect(() => {
-    if ('mediaSession' in navigator && current?.song.source === 'soundcloud') {
-      navigator.mediaSession.playbackState = active ? 'playing' : sourceOpen ? 'paused' : 'none'
-    }
+    if (!('mediaSession' in navigator) || current?.song.source !== 'soundcloud' || !sourceOpen) return
+    const media = navigator.mediaSession
+    media.playbackState = active ? 'playing' : 'paused'
+    return () => { media.playbackState = 'none' }
   }, [current?.song.source, active, sourceOpen])
 
   async function refreshPlaylist(id: string, manual = false) {
@@ -544,7 +567,8 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
 
   const openImport = (destination?: string, queue?: boolean) => setModal({ type: 'import', destination, queue })
   const toggleAuto = () => changeSetting('autoplay', !settings.autoplay)
-  const playingLabel = playerStatus === 'blocked' ? t('Wznów odtwarzanie', 'Resume playback') :
+  const playingLabel = playerStatus === 'failed' ? t('Spróbuj ponownie', 'Retry playback') :
+    playerStatus === 'blocked' ? t('Wznów odtwarzanie', 'Resume playback') :
     active ? t('Wstrzymaj', 'Pause') : t('Odtwórz', 'Play')
   const effectiveVolume = settings.muted ? 0 : settings.volume
   const total = duration || currentData?.duration || 0
@@ -708,13 +732,13 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     <aside className="right-rail" aria-label={t('Odtwarzacz i kolejka','Player and queue')}>
       <div className="now-card">
         <div className="now-heading"><h2>{t('Teraz odtwarzane','Now playing')}</h2><Activity size={17} /></div>
-        {current && sourceOpen && !youtubePending && !metadataBlocked ?
+        {current && sourceOpen && !youtubePending && !metadataBlocked && playerStatus !== 'failed' ?
           (['soundcloud', 'youtube'] as const).map(source => {
             const isCurrent = current.song.source === source
             const entry = isCurrent ? current : prepared?.song.source === source ? prepared : undefined
             if (!entry) return null
             return <div key={source} hidden={!isCurrent}>
-              <SourcePlayer entry={entry} active={isCurrent} start={isCurrent ? session.position : 0}
+              <SourcePlayer key={sourceVersion} entry={entry} active={isCurrent} start={isCurrent ? session.position : 0}
                 restored={isCurrent && restoredSession.current}
                 auto={isCurrent && autoStart.current} volume={effectiveVolume}
                 youtubeQueue={getYouTubeQueue(entry, isCurrent ? session.upcoming : session.upcoming.slice(1))}
@@ -722,7 +746,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
                 onSeek={savePosition} onInfo={item => publish([item])} />
             </div>
           }) : <Cover className="now-cover" image={currentData?.image} />}
-        {current && <div className="now-meta">
+        {current && <div className={'now-meta' + (playerStatus === 'failed' || playerStatus === 'blocked' ? ' show-playback-status' : '')}>
           <SongLabel song={current.song} metadata={currentData} />
           <div className="now-links"><PlatformTag source={current.song.source} />
             <a href={current.song.url} target="_blank" rel="noopener noreferrer" title={t('Otwórz oryginał','Open original')}
@@ -733,6 +757,10 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
           {currentData?.status === 'preview' && <p className="muted">{t('Dostępny jest fragment utworu.','A preview of this track is available.')}</p>}
           {(playerStatus === 'blocked' || !sourceOpen) && <button className="button primary resume" onClick={togglePlayback}><Play size={16} />
             {t('Wznów odtwarzanie','Resume playback')}</button>}
+          {playerStatus === 'failed' && <>
+            <p className="muted" role="status">{t('Nie udało się połączyć z odtwarzaczem YouTube.', 'Could not connect to the YouTube player.')}</p>
+            <button className="button primary resume" onClick={togglePlayback}><RefreshCw size={16} />{playingLabel}</button>
+          </>}
           {playerStatus === 'error' && <p className="muted">{t('Odtwarzanie niedostępne.','Playback unavailable.')}</p>}
         </div>}
         {!current && <div className="now-meta"><strong>{t('Nic nie gra','Nothing playing')}</strong>

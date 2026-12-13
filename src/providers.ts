@@ -34,8 +34,6 @@ export interface YtPlayer {
 }
 type YtEvent = { target: YtPlayer; data: number }
 type YtOptions = {
-  host?: string; videoId?: string; width: string; height: string
-  playerVars: Record<string, string | number>
   events: Record<string, (event: YtEvent) => void>
 }
 declare global {

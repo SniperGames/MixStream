@@ -493,8 +493,8 @@ progress { width: 100%; accent-color: var(--accent); }
   .right-rail .queue-peek { display: none; }
   .right-rail .now-card { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; padding: 0 7px; }
   .right-rail .now-heading,.right-rail .now-card > .now-cover,.right-rail .now-meta { display: none; }
-  .expanded .right-rail .now-card > .now-cover,.expanded .right-rail .now-meta { display: block; }
-  .expanded .right-rail .now-meta { padding: 4px 6px 7px; }
+  .expanded .right-rail .now-card > .now-cover,.expanded .right-rail .now-meta,.right-rail .now-meta.show-playback-status { display: block; }
+  .expanded .right-rail .now-meta,.right-rail .now-meta.show-playback-status { padding: 4px 6px 7px; }
   .expanded .right-rail .now-card > .now-cover { max-height: 125px; }
   .with-source .source-frame.youtube { min-height: 200px; height: min(235px, 49vw); max-height: 235px; }
   .with-source .source-frame.soundcloud { height: 166px; }

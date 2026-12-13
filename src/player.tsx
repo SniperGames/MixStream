@@ -9,6 +9,7 @@ export type Adapter = {
   seek(seconds: number): void
   volume(value: number): void
 }
+export type SourceStatus = 'ready' | 'playing' | 'paused' | 'blocked' | 'ended' | 'error' | 'failed'
 type Props = {
   entry: QueueEntry
   active: boolean
@@ -19,7 +20,7 @@ type Props = {
   auto: boolean
   volume: number
   adapter: RefObject<Adapter | null>
-  onStatus(status: 'ready' | 'playing' | 'paused' | 'blocked' | 'ended' | 'error'): void
+  onStatus(status: SourceStatus): void
   onTime(position: number, duration?: number): void
   onSeek(position: number): void
   onInfo(info: SongInfo): void
@@ -32,7 +33,7 @@ export function SourcePlayer(props: Props) {
   const youtubeSync = useRef<() => void>(() => {})
   const ownAdapter = useRef<Adapter | null>(null)
   const wasActive = useRef(props.active)
-  const preloadFailed = useRef(false)
+  const preloadFailed = useRef<'error' | 'failed' | null>(null)
   const { entry } = props
   const sourceKey = entry.song.source === 'youtube' ? 'youtube' : entry.id
   const youtubeQueueKey = props.youtubeQueue.map(item => item.id).join(',')
@@ -41,17 +42,22 @@ export function SourcePlayer(props: Props) {
     const { start, restored } = latest.current
     const song = entry.song
     let disposed = false
+    let failed = false
     let ready = false
     let seek = start
     let pausedByUser = false
     let dispose = () => {}
     let autoplayTimer: ReturnType<typeof setTimeout> | null = null
     let retryWhenVisible = false
-    const timeout = setTimeout(() => { if (!ready) report('error') }, 16000)
+    const timeout = setTimeout(() => {
+      if (ready) return
+      if (song.source === 'youtube') failYouTube()
+      else report('error')
+    }, 16000)
     const report: Props['onStatus'] = status => {
       if (disposed) return
       if (latest.current.active) latest.current.onStatus(status)
-      else if (status === 'error') preloadFailed.current = true
+      else if (status === 'error' || status === 'failed') preloadFailed.current = status
     }
     const time: Props['onTime'] = (value, duration) => {
       if (!disposed && latest.current.active) latest.current.onTime(value, duration)
@@ -60,6 +66,19 @@ export function SourcePlayer(props: Props) {
       if (autoplayTimer) clearTimeout(autoplayTimer)
       autoplayTimer = null
       retryWhenVisible = false
+    }
+    function failYouTube() {
+      if (disposed || failed) return
+      failed = true
+      clearTimeout(timeout)
+      cancelPlaybackAttempt()
+      if (latest.current.adapter.current === ownAdapter.current) latest.current.adapter.current = null
+      ownAdapter.current = null
+      report('failed')
+    }
+    function callYouTube(operation: () => void) {
+      if (disposed || failed) return
+      try { operation() } catch { failYouTube() }
     }
     function playbackBlocked() {
       cancelPlaybackAttempt()
@@ -81,7 +100,7 @@ export function SourcePlayer(props: Props) {
       clearTimeout(timeout)
       ownAdapter.current = adapter
       adapter.volume(latest.current.volume)
-      if (!latest.current.active) return
+      if (failed || !latest.current.active) return
       wasActive.current = true
       latest.current.adapter.current = adapter
       report('ready')
@@ -90,9 +109,16 @@ export function SourcePlayer(props: Props) {
 
     if (song.source === 'youtube') {
       void loadYouTube().then(() => {
-        if (disposed) return
-        const mount = document.createElement('div')
-        node.append(mount)
+        if (disposed || failed) return
+        const frame = document.createElement('iframe')
+        const url = new URL('/embed/' + encodeURIComponent(latest.current.entry.song.id), 'https://www.youtube-nocookie.com')
+        url.search = new URLSearchParams({ enablejsapi: '1', origin: location.origin, playsinline: '1' }).toString()
+        frame.title = 'YouTube'
+        frame.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen'
+        frame.allowFullscreen = true
+        frame.referrerPolicy = 'strict-origin-when-cross-origin'
+        frame.src = url.href
+        node.append(frame)
         let loaded: QueueEntry[] = []
         let index = 0
         let playing = false
@@ -143,36 +169,31 @@ export function SourcePlayer(props: Props) {
           latest.current.onYouTubeTrack(track.id)
         }
 
-        const player = new window.YT!.Player(mount, {
-          host: 'https://www.youtube-nocookie.com',
-          width: '100%', height: '100%',
-          playerVars: { origin: location.origin, playsinline: 1, autoplay: 0 },
+        const player = new window.YT!.Player(frame, {
           events: {
-            onReady({ target }) {
-              if (disposed) return
-              youtubeSync.current = syncYouTube
+            onReady: ({ target }) => callYouTube(() => {
+              youtubeSync.current = () => callYouTube(syncYouTube)
               markReady({
-                play() {
+                play: () => callYouTube(() => {
                   if (resume && latest.current.entry.id === entry.id) {
                     resume = 'cued'
                     syncYouTube(true)
                   } else playWithFallback(() => target.playVideo())
-                },
-                pause() {
+                }),
+                pause: () => callYouTube(() => {
                   pausedByUser = true
                   playing = false
                   if (resume) resume = 'cued'
                   cancelAdvanceTimer()
                   cancelPlaybackAttempt()
                   target.pauseVideo()
-                },
-                seek(seconds) { target.seekTo(seconds, true) },
-                volume(value) { target.setVolume(value) },
+                }),
+                seek: seconds => callYouTube(() => target.seekTo(seconds, true)),
+                volume: value => callYouTube(() => target.setVolume(value)),
               }, false)
-              syncYouTube()
-            },
-            onStateChange({ data }) {
-              if (disposed) return
+              youtubeSync.current()
+            }),
+            onStateChange: ({ data }) => callYouTube(() => {
               if (!latest.current.active) {
                 if (data === 1) player.pauseVideo()
                 return
@@ -204,11 +225,11 @@ export function SourcePlayer(props: Props) {
                   advanceTimer = setTimeout(() => report('ended'), 8000)
                 } else report('ended')
               }
-            },
-            onError() {
-              if (disposed) return
+            }),
+            onError: ({ data }) => callYouTube(() => {
               cancelAdvanceTimer()
               cancelPlaybackAttempt()
+              if (data === 153) { failYouTube(); return }
               if (resume && latest.current.active && latest.current.entry.id === entry.id) {
                 if (resume === 'starting') {
                   resume = 'retrying'
@@ -221,20 +242,22 @@ export function SourcePlayer(props: Props) {
               }
               syncPlayingIndex()
               report('error')
-            },
-            onAutoplayBlocked() {
+            }),
+            onAutoplayBlocked: () => callYouTube(() => {
               syncPlayingIndex()
               if (advanceTimer) {
                 cancelAdvanceTimer()
                 report('ended')
               } else playbackBlocked()
-            },
+            }),
           },
         })
         const interval = window.setInterval(() => {
           if (!ready || !latest.current.active || resume) return
-          const duration = player.getDuration()
-          if (duration > 0) time(player.getCurrentTime(), duration)
+          callYouTube(() => {
+            const duration = player.getDuration()
+            if (duration > 0) time(player.getCurrentTime(), duration)
+          })
         }, 350)
         dispose = () => {
           youtubeSync.current = () => {}
@@ -242,7 +265,7 @@ export function SourcePlayer(props: Props) {
           window.clearInterval(interval)
           player.destroy()
         }
-      }).catch(() => report('error'))
+      }).catch(failYouTube)
     } else {
       void loadSoundCloud().then(() => {
         if (disposed) return
@@ -300,8 +323,8 @@ export function SourcePlayer(props: Props) {
       cancelPlaybackAttempt()
       if (latest.current.adapter.current === ownAdapter.current) latest.current.adapter.current = null
       ownAdapter.current = null
-      preloadFailed.current = false
-      dispose()
+      preloadFailed.current = null
+      try { dispose() } catch { /* The provider may already have detached its frame. */ }
       node.replaceChildren()
     }
   }, [sourceKey])
@@ -316,7 +339,7 @@ export function SourcePlayer(props: Props) {
     }
     if (previous) return
     if (!controls) {
-      if (preloadFailed.current) latest.current.onStatus('error')
+      if (preloadFailed.current) latest.current.onStatus(preloadFailed.current)
       return
     }
     props.adapter.current = controls
