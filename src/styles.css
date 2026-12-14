@@ -205,6 +205,7 @@ svg { flex-shrink: 0; }
 .home-hero p { color: #dad0e3; font-size: clamp(13px, 1.1cqw, 16px); max-width: 310px; }
 .home-actions { margin-top: 25px; }
 .home-actions .button { min-height: 46px; white-space: normal; }
+.button.home-download { margin-top: 8px; padding-inline: 0; min-height: 44px; }
 .public-back { margin-bottom: 12px; }
 .public-catalog-actions { margin-top: 12px; }
 .playlist-visibility { max-width: 100%; padding-block: 4px; white-space: normal; }
@@ -436,6 +437,14 @@ dialog {
 dialog::backdrop { background: #0b0913be; backdrop-filter: blur(2px); }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 7px; margin-bottom: 10px; }
 .dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 14px; }
+.app-download-options { display: grid; gap: 8px; }
+.button.app-download-option {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px;
+  min-height: 60px; padding: 10px 12px; border: 1px solid var(--border); white-space: normal;
+}
+.app-download-option > span { display: grid; gap: 4px; }
+.app-download-option small { color: var(--muted); font-weight: 400; }
+.app-download-option > svg:last-child { color: var(--accent); }
 dialog form { display: grid; gap: 11px; }
 dialog label { display: grid; gap: 6px; font-size: 13px; }
 dialog .check { display: flex; align-items: center; gap: 7px; }

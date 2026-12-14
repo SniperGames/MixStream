@@ -33,14 +33,18 @@ export function IconButton({ label, children, onClick, active, disabled, classNa
 
 export function Dialog({ title, close, children, t }: PropsWithChildren<{ title: string; close: () => void; t: Translate }>) {
   const ref = useRef<HTMLDialogElement>(null)
+  const dismiss = () => {
+    ref.current?.close()
+    close()
+  }
   useEffect(() => {
     const dialog = ref.current!
     dialog.showModal()
     return () => dialog.close()
   }, [])
-  return <dialog ref={ref} aria-label={title} onCancel={event => { event.preventDefault(); close() }}>
+  return <dialog ref={ref} aria-label={title} onCancel={event => { event.preventDefault(); dismiss() }}>
     <header className="dialog-heading">
-      <h2>{title}</h2><IconButton label={t('Zamknij', 'Close')} onClick={close}><X size={20} /></IconButton>
+      <h2>{title}</h2><IconButton label={t('Zamknij', 'Close')} onClick={dismiss}><X size={20} /></IconButton>
     </header>
     {children}
   </dialog>

@@ -1,7 +1,7 @@
 import {
-  Activity, ArrowDownToLine, ArrowLeft, ChevronDown, ChevronUp, CircleHelp, Clock3, ExternalLink, Globe, Headphones,
-  House, LibraryBig, ListEnd, ListMusic, ListPlus, LockKeyhole, Music2, PanelRightOpen, Pause, Pencil, Play, Plus,
-  RefreshCw, Repeat, Repeat1, Search, Settings2, Shuffle, SkipBack, SkipForward, Trash2, Upload, Volume2, VolumeX, WandSparkles,
+  Activity, ArrowDownToLine, ArrowLeft, ChevronDown, ChevronUp, CircleHelp, Clock3, Download, ExternalLink, Globe, Headphones,
+  House, LibraryBig, ListEnd, ListMusic, ListPlus, LockKeyhole, Monitor, Music2, PanelRightOpen, Pause, Pencil, Play, Plus,
+  RefreshCw, Repeat, Repeat1, Search, Settings2, Shuffle, SkipBack, SkipForward, Smartphone, Trash2, Upload, Volume2, VolumeX, WandSparkles,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { cloud, cloudRequest, forget, ServiceError, useAccount, useMusic } from './cloud'
@@ -22,12 +22,14 @@ import { APP_NAME, Cover, Dialog, DragHandle, IconButton, Menu, PlatformTag, Que
 type Page = 'home' | 'library' | 'history' | 'settings' | 'playlist' | 'privacy' | 'public' | 'public-playlist'
 type Modal = { type: 'playlist'; playlist?: Playlist } |
   { type: 'import'; destination?: string; queue?: boolean } |
+  { type: 'download' } |
   { type: 'transfer'; song: Song; playlist?: Playlist; entry?: Entry; move?: boolean } |
   { type: 'publish'; playlist: Playlist } |
   { type: 'delete'; playlist?: Playlist; local?: boolean }
 type PlayerStatus = 'idle' | 'loading' | SourceStatus
 const noCapabilities: Capabilities = { youtube: false, sound: false }
 const playlistRefreshInterval = 15 * 60 * 1000
+const appReleaseDownloads = 'https://github.com/SniperGames/MixStream-Apps/releases/download/'
 const publicPlaylistsTitle = (t: Translate) => t('Publiczne playlisty', 'Public playlists')
 
 function initialPage(): Page {
@@ -718,6 +720,10 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
               <button className="button subtle" onClick={() => openImport()}>
                 <ArrowDownToLine size={18} />{t('Importuj z linku', 'Import from link')}</button>
             </div>
+            <button type="button" className="button text home-download" aria-haspopup="dialog"
+              onClick={() => setModal({ type: 'download' })}>
+              <Download size={17} aria-hidden="true" />{t('Pobierz aplikację', 'Download app')}
+            </button>
           </div>
         </section>
         <section className="collection-section"><div className="section-heading">
@@ -939,6 +945,23 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
       }} />}
     {modal?.type === 'import' && <ImportDialog caps={caps} t={t} destination={modal.destination} queue={modal.queue} close={() => setModal(undefined)}
       apply={(items, keep, url) => addImported(items, modal.destination, !!modal.queue, keep, url)} />}
+    {modal?.type === 'download' && <Dialog t={t} close={() => setModal(undefined)}
+      title={t('Pobierz aplikację MixStream', 'Download the MixStream app')}>
+      <div className="app-download-options">
+        <a className="button subtle app-download-option"
+          href={appReleaseDownloads + 'windows-preview-1.0.2/MixStream-Windows-Setup-1.0.2.exe'}>
+          <Monitor size={21} aria-hidden="true" />
+          <span><strong>Windows</strong><small>{t('Windows 10 i 11 · 64-bit', 'Windows 10 and 11 · 64-bit')}</small></span>
+          <Download size={17} aria-hidden="true" />
+        </a>
+        <a className="button subtle app-download-option"
+          href={appReleaseDownloads + 'android-1.0.3/MixStream-Android-1.0.3.apk'}>
+          <Smartphone size={21} aria-hidden="true" />
+          <span><strong>Android</strong><small>Android 7+ · APK</small></span>
+          <Download size={17} aria-hidden="true" />
+        </a>
+      </div>
+    </Dialog>}
     {modal?.type === 'transfer' && <TransferDialog t={t} song={modal.song} info={info(modal.song)}
       lists={playlists.filter(list => !modal.move || list.id !== modal.playlist?.id)} close={() => setModal(undefined)}
       move={modal.move} submit={id => transfer(modal.song, id, modal.playlist, modal.move ? modal.entry : undefined)} />}
