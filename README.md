@@ -77,3 +77,7 @@ Uruchom workflow **MixStream Pages**. Do lokalnego uruchomienia użyj tych samyc
 - Na zgodnych urządzeniach interfejs można dodać do ekranu głównego. Wybrane sterowanie systemowe SoundCloud zależy od obsługi Media Session w przeglądarce.
 
 [YouTube IFrame Player API](https://developers.google.com/youtube/iframe_api_reference) · [YouTube Data API](https://developers.google.com/youtube/v3) · [SoundCloud Widget API](https://developers.soundcloud.com/docs/api/html5-widget/) · [Supabase Google Sign-In](https://supabase.com/docs/guides/auth/social-login/auth-google)
+
+## MixStream Wrapped
+
+[Statystyki, zasady naliczania i wdrożenie](LISTENING.md).

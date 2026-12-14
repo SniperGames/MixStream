@@ -23,6 +23,8 @@ type Props = {
   onStatus(status: SourceStatus): void
   onTime(position: number, duration?: number): void
   onSeek(position: number): void
+  onSoundProgress(entryId: string, position: number, duration: number): void
+  onSoundDiscontinuity(): void
   onInfo(info: SongInfo): void
 }
 
@@ -277,6 +279,11 @@ export function SourcePlayer(props: Props) {
         const widget = window.SC!.Widget(frame)
         const events = window.SC!.Widget.Events
         let first = true
+        let soundPlaying = false
+        let soundDuration = 0
+        const discontinuity = () => {
+          if (!disposed && latest.current.active) latest.current.onSoundDiscontinuity()
+        }
         widget.bind(events.READY, () => {
           widget.getCurrentSound(row => {
             if (disposed) return
@@ -286,7 +293,7 @@ export function SourcePlayer(props: Props) {
           markReady({
             play: () => playWithFallback(() => widget.play()),
             pause() { pausedByUser = true; cancelPlaybackAttempt(); widget.pause() },
-            seek(seconds) { seek = seconds; widget.seekTo(seconds * 1000) },
+            seek(seconds) { discontinuity(); seek = seconds; widget.seekTo(seconds * 1000) },
             volume: value => widget.setVolume(value),
           })
         })
@@ -295,21 +302,28 @@ export function SourcePlayer(props: Props) {
           if (!latest.current.active) { widget.pause(); return }
           if (first && seek > 0) widget.seekTo(seek * 1000)
           first = false
+          soundPlaying = true
           report('playing')
-          widget.getDuration(ms => time(seek, ms / 1000))
+          widget.getDuration(ms => { soundDuration = ms / 1000; time(seek, soundDuration) })
         })
         widget.bind(events.PAUSE, () => {
+          soundPlaying = false
           if (retryWhenVisible) return
           cancelPlaybackAttempt()
           report('paused')
           widget.getPosition(ms => { if (!disposed && latest.current.active && !first) latest.current.onSeek(ms / 1000) })
         })
-        widget.bind(events.PLAY_PROGRESS, data => time(data.currentPosition / 1000))
+        widget.bind(events.PLAY_PROGRESS, data => {
+          const position = data.currentPosition / 1000
+          time(position)
+          if (soundPlaying && !disposed && latest.current.active) latest.current.onSoundProgress(entry.id, position, soundDuration)
+        })
         if (events.SEEK) widget.bind(events.SEEK, data => {
+          discontinuity()
           if (!disposed && latest.current.active && Number.isFinite(data.currentPosition)) latest.current.onSeek(data.currentPosition / 1000)
         })
-        widget.bind(events.FINISH, () => report('ended'))
-        widget.bind(events.ERROR, () => { cancelPlaybackAttempt(); report('error') })
+        widget.bind(events.FINISH, () => { soundPlaying = false; report('ended') })
+        widget.bind(events.ERROR, () => { soundPlaying = false; cancelPlaybackAttempt(); report('error') })
         dispose = () => {
           Object.values(events).forEach(event => widget.unbind(event))
           frame.remove()

@@ -1,9 +1,9 @@
 import {
-  Activity, ArrowDownToLine, ArrowLeft, ChevronDown, ChevronUp, CircleHelp, Clock3, Download, ExternalLink, Globe, Headphones,
+  Activity, BarChart3, Sparkles, ArrowDownToLine, ArrowLeft, ChevronDown, ChevronUp, CircleHelp, Clock3, Download, ExternalLink, Globe, Headphones,
   House, LibraryBig, ListEnd, ListMusic, ListPlus, LockKeyhole, Monitor, Music2, PanelRightOpen, Pause, Pencil, Play, Plus,
   RefreshCw, Repeat, Repeat1, Search, Settings2, Shuffle, SkipBack, SkipForward, Smartphone, Trash2, Upload, Volume2, VolumeX, WandSparkles,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { cloud, cloudRequest, forget, ServiceError, useAccount, useMusic } from './cloud'
 import {
   appendPlaylistUpdates, formatTime, initial, jumpNext, jumpPrevious, makeEntry, makePlaylist, move, normalizeState,
@@ -15,11 +15,14 @@ import { type Capabilities, getPlaylistCover, importSource, refreshMetadata, sim
 import { encodePlaylistCover } from './playlist-cover'
 import { fetchPublicPlaylist, fetchPublicPlaylists, publicPlaylistPageSize, type PublicPlaylistCard } from './public-playlists'
 import { SourcePlayer, type Adapter, type SourceStatus } from './player'
+import { useListening } from './listening-cloud'
 import { readTrackCache, writeTrackCache } from './track-cache'
 import { APP_NAME, Cover, Dialog, DragHandle, IconButton, Menu, PlatformTag, QueuePanel,
   SongLabel, type Translate } from './ui'
 
-type Page = 'home' | 'library' | 'history' | 'settings' | 'playlist' | 'privacy' | 'public' | 'public-playlist'
+const ListeningView = lazy(() => import('./listening-ui'))
+
+type Page = 'stats' | 'home' | 'library' | 'history' | 'settings' | 'playlist' | 'privacy' | 'public' | 'public-playlist'
 type Modal = { type: 'playlist'; playlist?: Playlist } |
   { type: 'import'; destination?: string; queue?: boolean } |
   { type: 'download' } |
@@ -34,6 +37,7 @@ const publicPlaylistsTitle = (t: Translate) => t('Publiczne playlisty', 'Public 
 
 function initialPage(): Page {
   const params = new URLSearchParams(location.search)
+  if (params.get('view') === 'stats') return 'stats'
   if (params.get('view') === 'public') return params.get('playlist') ? 'public-playlist' : 'public'
   return params.get('view') === 'privacy' ? 'privacy' : 'home'
 }
@@ -60,6 +64,7 @@ function message(error: unknown, t: Translate) {
 
 function Workspace({ accountId, email }: { accountId?: string; email?: string }) {
   const { state, stateRef, status, update, reload } = useMusic(accountId)
+  const listening = useListening(accountId, 'web')
   const { session, playlists, settings } = state
   const t: Translate = (pl, en) => settings.language === 'pl' ? pl : en
   const [page, setPage] = useState<Page>(initialPage)
@@ -96,10 +101,11 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   const transition = useRef(0)
   const possibleRecommendation = caps.youtube || caps.sound
   const current = session.current
+  const info = useCallback((song: Song) => metadata[songKey(song)]?.value, [metadata])
+  const currentData = current ? info(current.song) : undefined
   const active = playerStatus === 'playing'
   const playlist = playlists.find(item => item.id === selected)
   const publicPlaylist = page === 'public-playlist' && publicDetails?.id === selected ? publicDetails?.playlist : undefined
-  const currentData = current ? info(current.song) : undefined
   const last = useRef({ session, sourceOpen })
   last.current = { session, sourceOpen }
 
@@ -109,7 +115,6 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     setErrorNotice(error)
     toastTimer.current = setTimeout(() => setNotice(''), error ? 10000 : 4500)
   }
-  function info(song: Song) { return metadata[songKey(song)]?.value }
   function publish(items: SongInfo[]) {
     if (!items.length) return
     const savedAt = Date.now()
@@ -120,7 +125,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   function go(destination: Page, id?: string) {
     const address = new URL(location.href)
     address.searchParams.delete('playlist')
-    if (destination === 'privacy') address.searchParams.set('view', 'privacy')
+    if (destination === 'privacy' || destination === 'stats') address.searchParams.set('view', destination)
     else if (destination === 'public' || destination === 'public-playlist') {
       address.searchParams.set('view', 'public')
       if (destination === 'public-playlist' && id) address.searchParams.set('playlist', id)
@@ -239,11 +244,13 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     amendSession(old => Math.abs(old.position - value) < 0.05 ? old : { ...old, position: value })
   }
   function seek(value: number) {
+    listening.breakSpan()
     adapter.current?.seek(value)
     savePosition(value)
   }
 
   function activate(next: Session, autoplay = true) {
+    listening.stop()
     transition.current++
     const controls = adapter.current
     controls?.pause()
@@ -287,7 +294,10 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     const latest = stateRef.current
     const live = latest.session
     let list = latest.playlists.find(item => item.id === live.playlistId)
-    if (reason === 'manual') fails.current.clear()
+    if (reason === 'manual') {
+      fails.current.clear()
+      listening.stop('skip')
+    }
     if (reason === 'finish' && live.repeat === 'one' && live.current && adapter.current) {
       seek(0)
       adapter.current.play()
@@ -368,6 +378,9 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
   }
 
   function onPlayerStatus(value: SourceStatus) {
+    if (stateRef.current.session.current?.song.source === 'soundcloud' && value !== 'playing') {
+      listening.stop(value === 'ended' ? 'end' : undefined)
+    }
     if (value === 'failed' && (playerStatus === 'loading' || playerStatus === 'ready') &&
         autoStart.current && !document.hidden) {
       const entryId = stateRef.current.session.current?.id
@@ -642,6 +655,39 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     } catch { notify(t('To nie jest poprawny plik eksportu MixStream.', 'This is not a valid MixStream export file.'), true) }
   }
 
+  function primeListeningMetadata(songs: Song[], signal: AbortSignal) {
+    if (soundHost.current) void refreshMetadata(songs, soundHost.current, caps, publish, signal).catch(() => undefined)
+  }
+  async function saveWrappedList(year: number, songs: Song[], cover: string) {
+    if (!accountId || !songs.length) return
+    const key = new TextEncoder().encode(`mixstream/wrapped/${accountId}/${year}`)
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', key))
+    hash[6] = (hash[6] & 15) | 128
+    hash[8] = (hash[8] & 63) | 128
+    const hex = [...hash.slice(0, 16)].map(value => value.toString(16).padStart(2, '0')).join('')
+    const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+    const existing = stateRef.current.playlists.find(item => item.id === id)
+    if (!existing) {
+      const title = t(`MixStream – Moje TOP 100 – ${year}`, `MixStream – My Top 100 – ${year}`)
+      const list = { ...makePlaylist(title, '', cover), id, tracks: songs.map(makeEntry) }
+      update(previous => previous.playlists.some(item => item.id === id) ? previous :
+        { ...previous, playlists: [...previous.playlists, list] }, true)
+      notify(t('Zapisano playlistę Wrapped.', 'Wrapped playlist saved.'))
+    }
+    go('playlist', id)
+  }
+  const listeningViewProps = {
+    account: !!accountId, listening, playlists, t, locateSettings: () => go('settings'),
+    info, prime: primeListeningMetadata, queue: (song: Song) => queueTrack(song),
+    play: (song: Song) => {
+      const list = { ...makePlaylist(''), tracks: [makeEntry(song)] }
+      activate({ ...startPlaylist(stateRef.current.session, list), playlistId: null })
+    },
+    saveSong: (song: Song) => setModal({ type: 'transfer', song }),
+    saveList: saveWrappedList,
+  }
+  const showWrappedBanner = !!(listening.preferences?.recording_since && listening.preferences.reminders) &&
+    [0, 11].includes(new Date().getMonth())
   const openImport = (destination?: string, queue?: boolean) => setModal({ type: 'import', destination, queue })
   const toggleAuto = () => changeSetting('autoplay', !settings.autoplay)
   const playingLabel = playerStatus === 'failed' ? t('Spróbuj ponownie', 'Retry playback') :
@@ -673,6 +719,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
         <button className={page === 'home' ? 'selected' : ''} onClick={() => go('home')}><House size={18} /><span>{t('Strona główna', 'Home')}</span></button>
         <button className={page === 'library' ? 'selected' : ''} onClick={() => go('library')}><LibraryBig size={18} /><span>{t('Biblioteka', 'Library')}</span></button>
         <button className={page === 'history' ? 'selected' : ''} onClick={() => go('history')}><Clock3 size={18} /><span>{t('Ostatnio grane', 'Recently played')}</span></button>
+        <button className={page === 'stats' ? 'selected' : ''} onClick={() => go('stats')}><BarChart3 size={18}/><span>{t('Statystyki', 'Stats')}</span></button>
         <button className={page === 'public' || page === 'public-playlist' ? 'selected' : ''} onClick={() => go('public')}>
           <Globe size={18} /><span>{publicPlaylistsTitle(t)}</span></button>
       </nav>
@@ -691,7 +738,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
       <div className="top-title"><span className="mobile-mark"><Activity size={18} /></span>{page === 'playlist' ? playlist?.name :
         page === 'public-playlist' ? publicPlaylist?.name ?? publicPlaylistsTitle(t) : page === 'public' ? publicPlaylistsTitle(t) :
         page === 'library' ? t('Biblioteka','Library') : page === 'history' ? t('Ostatnio grane','Recently played') :
-        page === 'settings' ? t('Ustawienia','Settings') : page === 'privacy' ? t('Prywatność','Privacy') : APP_NAME}</div>
+        page === 'stats' ? t('Statystyki', 'Statistics') : page === 'settings' ? t('Ustawienia','Settings') : page === 'privacy' ? t('Prywatność','Privacy') : APP_NAME}</div>
       <div className="top-actions">
         <span className="sync-status" data-status={status}>{statusText}</span>
         <button className="button account" onClick={() => accountId ? go('settings') : void accountAction()}>
@@ -701,7 +748,13 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     </header>
 
     <main ref={content} className="content">
+      {page === 'stats' && <Suspense fallback={<p role="status">{t('Wczytywanie…', 'Loading…')}</p>}>
+        <ListeningView {...listeningViewProps} mode="stats"/>
+      </Suspense>}
       {page === 'home' && <>
+        {showWrappedBanner && <button className="button subtle wrapped-banner" onClick={() => go('stats')}>
+          <Sparkles size={17}/>{t('Odkryj swój MixStream Wrapped', 'Discover your MixStream Wrapped')}
+        </button>}
         <section className="hero home-hero">
           <div className="artwork home-art" aria-hidden="true">
             <div className="art-grid"></div><div className="art-orbit orbit-1"></div><div className="art-orbit orbit-2"></div>
@@ -804,6 +857,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
           {possibleRecommendation && <small className="muted">{t('Na podstawie podobnych utworów SoundCloud lub wyszukiwania wykonawcy w YouTube.',
             'Uses related SoundCloud tracks or artist search on YouTube.')}</small>}
         </div>
+        <Suspense fallback={null}><ListeningView {...listeningViewProps} mode="privacy"/></Suspense>
         <div className="settings-card"><h2>{t('Kopia danych', 'Data backup')}</h2>
           <div className="button-row">
             <button className="button subtle" onClick={exportData}><ArrowDownToLine size={16} />{t('Eksportuj JSON','Export JSON')}</button>
@@ -845,7 +899,9 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
                 auto={isCurrent && autoStart.current} volume={effectiveVolume}
                 youtubeQueue={getYouTubeQueue(entry, isCurrent ? session.upcoming : session.upcoming.slice(1))}
                 onYouTubeTrack={onYouTubeTrack} adapter={adapter} onStatus={onPlayerStatus} onTime={trackTime}
-                onSeek={savePosition} onInfo={item => publish([item])} />
+                onSeek={savePosition} onInfo={item => publish([item])}
+                onSoundProgress={(entryId, seconds, duration) => listening.progress(stateRef.current.session, entryId, seconds, duration)}
+                onSoundDiscontinuity={listening.breakSpan} />
             </div>
           }) : <Cover className="now-cover" image={currentData?.image} />}
         {current && <div className={'now-meta' + (playerStatus === 'failed' || playerStatus === 'blocked' ? ' show-playback-status' : '')}>

@@ -22,6 +22,9 @@ async function fakeSource(page: Page, sparse = false, initialCount = rows.length
       window.addEventListener('mixstream-fixture-sound-finished', () => {
         views.get(document.querySelector('.source-frame.soundcloud iframe'))?.finish();
       });
+      window.addEventListener('mixstream-fixture-sound-progress', event => {
+        views.get(document.querySelector('.source-frame.soundcloud iframe'))?.progress(event.detail);
+      });
       const names = ['READY','ERROR','PLAY','PAUSE','PLAY_PROGRESS','SEEK','FINISH'];
       function widget(frame) {
         const callbacks = {};
@@ -47,6 +50,7 @@ async function fakeSource(page: Page, sparse = false, initialCount = rows.length
           play() { callbacks.PLAY?.(); callbacks.PLAY_PROGRESS?.({ currentPosition: position }); },
           pause() { callbacks.PAUSE?.(); },
           finish() { callbacks.FINISH?.(); },
+          progress(ms) { position = ms; callbacks.PLAY_PROGRESS?.({ currentPosition: ms }); },
           seekTo(ms) { position = ms; callbacks.SEEK?.({ currentPosition: position }); callbacks.PLAY_PROGRESS?.({ currentPosition: position }); },
           setVolume(value) { frame.dataset.volume = value; }
         };
@@ -587,4 +591,104 @@ test('plays across providers and restores a reordered account queue in a second 
     await guestCatalog.tap()
     await expect(guest.getByText('Nie ma jeszcze publicznych playlist.')).toBeVisible()
   } finally { await Promise.all(windows.map(window => window.close())) }
+})
+
+test('counts automatically queued and shuffled SoundCloud tracks, syncs them, and keeps demo data isolated', async ({ page }) => {
+  const account = 'de03e235-a33f-47b6-aed3-f2995fcbd493'
+  const generation = '6b9b8cb9-aeb3-4f66-990e-65af17e592cc'
+  const playlist = { id: 'list-1', name: 'Mix testowy', cover: '', description: '', tracks: rows.slice(0, 3).map(row => ({
+    id: 'track-' + row.id, song: { source: 'soundcloud', id: 'soundcloud:tracks:' + row.id, url: row.permalink_url },
+  })) }
+  let saved: { version: number; state: unknown } = { version: 1, state: { playlists: [playlist] } }
+  const history = new Map<string, { event_id: string; kind: string; track_url: string; playlist_id: string; heard_ms: number; shuffled: boolean }>()
+  let enabled = false
+  let consentTimestamp: string | null = null
+  let watchClock = Date.parse('2026-12-14T17:00:00Z')
+  const prefs = () => ({ enabled, generation, reminders: true, time_zone: 'Europe/Warsaw', recording_since: consentTimestamp })
+  await fakeSource(page)
+  await page.addInitScript(id => {
+    const realDate = Date.now
+    let simulatedTime = Date.parse('2026-12-14T17:00:00Z')
+    Date.now = () => simulatedTime
+    window.addEventListener('mixstream-advance-clock', event => { simulatedTime = (event as CustomEvent<number>).detail })
+    localStorage.setItem('sb-mixstream-test-auth-token', JSON.stringify({
+      access_token: 'fixture', refresh_token: 'fixture-refresh', token_type: 'bearer',
+      expires_at: Math.floor(realDate() / 1000) + 3600, expires_in: 3600,
+      user: { id, email: 'test@example.invalid', aud: 'authenticated' },
+    }))
+  }, account)
+  await page.route('https://mixstream-test.supabase.co/**', async route => {
+    const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' }
+    const request = route.request()
+    if (request.method() === 'OPTIONS') { await route.fulfill({ status: 204, headers }); return }
+    const send = (json: unknown) => route.fulfill({ status: 200, json, headers })
+    switch (new URL(request.url()).pathname) {
+      case '/functions/v1/music': await send({ youtube: false, sound: false }); break
+      case '/rest/v1/music_state': await send([saved]); break
+      case '/rest/v1/rpc/save_music_state': {
+        const body = request.postDataJSON()
+        saved = { version: saved.version + 1, state: body.snapshot }
+        await send(saved.version)
+        break
+      }
+      case '/rest/v1/listening_preferences': await send(enabled ? [prefs()] : []); break
+      case '/rest/v1/rpc/save_listening_preferences': {
+        enabled = request.postDataJSON().collect
+        consentTimestamp = new Date(watchClock).toISOString()
+        await send(prefs())
+        break
+      }
+      case '/rest/v1/rpc/record_listening_events': {
+        const body = request.postDataJSON()
+        expect(body.expected_generation).toBe(generation)
+        for (const event of body.batch) history.set(event.event_id, event)
+        await send(true)
+        break
+      }
+      case '/rest/v1/listening_events': await send([...history.values()]); break
+      default: await route.abort()
+    }
+  })
+  const advance = (delta: number, position: number) => {
+    watchClock += delta
+    return page.evaluate(({ at, position }) => {
+      window.dispatchEvent(new CustomEvent('mixstream-advance-clock', { detail: at }))
+      window.dispatchEvent(new CustomEvent('mixstream-fixture-sound-progress', { detail: position }))
+    }, { at: watchClock, position })
+  }
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Ustawienia', exact: true }).click()
+  const consent = page.getByRole('checkbox', { name: 'Zapisuj historię i statystyki słuchania' })
+  await expect(consent).not.toBeChecked()
+  await consent.click()
+  await expect(consent).toBeChecked()
+  await page.getByRole('button', { name: 'Mix testowy', exact: true }).click()
+  await page.locator('.track-row').first().getByRole('button', { name: /Test 001/ }).click()
+  await expect(page.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeVisible()
+  await advance(11000, 11000)
+  await page.evaluate(() => window.dispatchEvent(new Event('mixstream-fixture-sound-finished')))
+  await expect(page.locator('.now-meta')).toContainText('Test 002')
+  await expect(page.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeVisible()
+  await advance(11000, 11000)
+  await page.locator('main').getByRole('button', { name: 'Losowo', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Wstrzymaj', exact: true })).toBeVisible()
+  await advance(11000, 11000)
+  await page.getByRole('button', { name: 'Statystyki', exact: true }).click()
+  await expect.poll(() => [...history.values()].filter(item => item.kind === 'progress').length).toBe(3)
+  await expect(page.getByRole('heading', { name: 'Historia słuchania' })).toBeVisible()
+  expect([...history.values()].filter(item => item.kind === 'progress')).toEqual(expect.arrayContaining([
+    expect.objectContaining({ playlist_id: 'list-1', track_url: rows[0].permalink_url, heard_ms: 11000, shuffled: false }),
+    expect.objectContaining({ playlist_id: 'list-1', track_url: rows[1].permalink_url, heard_ms: 11000, shuffled: false }),
+    expect.objectContaining({ playlist_id: 'list-1', heard_ms: 11000, shuffled: true }),
+  ]))
+  const before = history.size
+  await page.getByRole('button', { name: 'Zobacz demonstrację' }).click()
+  const story = page.getByRole('dialog')
+  await expect(story.getByText('Demonstracja')).toBeVisible()
+  await story.getByRole('button', { name: 'Następna plansza' }).click()
+  await expect(story.getByRole('heading', { name: '45 min' })).toBeVisible()
+  await story.getByRole('button', { name: 'Udostępnij', exact: true }).click()
+  await expect(story.getByRole('img', { name: 'Podgląd karty do udostępnienia' })).toBeVisible()
+  await expect(story.getByRole('link', { name: 'PNG' })).toHaveAttribute('download', 'MixStream-Wrapped-2026.png')
+  expect(history.size).toBe(before)
 })
