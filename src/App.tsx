@@ -1005,7 +1005,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
       title={t('Pobierz aplikację MixStream', 'Download the MixStream app')}>
       <div className="app-download-options">
         <a className="button subtle app-download-option"
-          href={appReleaseDownloads + 'windows-preview-1.0.2/MixStream-Windows-Setup-1.0.2.exe'}>
+          href={appReleaseDownloads + 'windows-preview-1.0.3/MixStream-Windows-Setup-1.0.3.exe'}>
           <Monitor size={21} aria-hidden="true" />
           <span><strong>Windows</strong><small>{t('Windows 10 i 11 · 64-bit', 'Windows 10 and 11 · 64-bit')}</small></span>
           <Download size={17} aria-hidden="true" />
