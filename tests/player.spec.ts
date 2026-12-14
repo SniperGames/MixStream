@@ -593,7 +593,7 @@ test('plays across providers and restores a reordered account queue in a second 
   } finally { await Promise.all(windows.map(window => window.close())) }
 })
 
-test('counts automatically queued and shuffled SoundCloud tracks, syncs them, and keeps demo data isolated', async ({ page }) => {
+test('counts queued and shuffled SoundCloud tracks and presents the synchronized listens in Wrapped', async ({ page }) => {
   const account = 'de03e235-a33f-47b6-aed3-f2995fcbd493'
   const generation = '6b9b8cb9-aeb3-4f66-990e-65af17e592cc'
   const playlist = { id: 'list-1', name: 'Mix testowy', cover: '', description: '', tracks: rows.slice(0, 3).map(row => ({
@@ -682,12 +682,13 @@ test('counts automatically queued and shuffled SoundCloud tracks, syncs them, an
     expect.objectContaining({ playlist_id: 'list-1', heard_ms: 11000, shuffled: true }),
   ]))
   const before = history.size
-  await page.getByRole('button', { name: 'Zobacz demonstrację' }).click()
+  await expect(page.getByRole('button', { name: 'Zobacz demonstrację' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Odkryj swój Wrapped', exact: true }).click()
   const story = page.getByRole('dialog')
-  await expect(story.getByText('Demonstracja')).toBeVisible()
+  await expect(story.getByText('Podgląd na żywo')).toBeVisible()
   await expect(story.getByRole('button', { name: 'Trwa odtwarzanie utworu z kolejki' })).toBeDisabled()
   await story.getByRole('button', { name: 'Następna plansza' }).click()
-  await expect(story.getByRole('heading', { name: '45 min' })).toBeVisible()
+  await expect(story.getByRole('heading', { name: '33 s' })).toBeVisible()
   await story.getByRole('button', { name: 'Udostępnij', exact: true }).click()
   await expect(story.getByRole('img', { name: 'Podgląd karty do udostępnienia' })).toBeVisible()
   await expect(story.getByRole('link', { name: 'PNG' })).toHaveAttribute('download', 'MixStream-Wrapped-2026.png')

@@ -10,7 +10,7 @@ Statystyki są domyślnie wyłączone. Zaloguj się i włącz je w **Ustawienia 
 - Odtworzenie zalicza się po 30 sekundach potwierdzonego odsłuchu. Dla utworu krótszego niż 30 sekund obowiązuje próg połowy długości. Ukończenie wymaga potwierdzenia co najmniej 90% różnych pozycji utworu. Odtworzenie tego samego fragmentu zwiększa czas, a pokrycie tych samych pozycji jest liczone raz.
 - Automatyczna playlista TOP 100 używa liczby zaliczonych odsłuchów. Przy remisie decyduje czas. Jest prywatna w chwili utworzenia. Ponowne zapisanie tego samego rocznika otwiera już istniejącą playlistę.
 - Raporty miesięczne, dzienne i roczne używają ustawionej strefy czasowej. Podgląd bieżącego roku aktualizuje się po synchronizacji. Archiwum jest obliczane z historii, więc usunięcie odsłuchu zmienia również archiwalne wyniki.
-- Udostępniane grafiki PNG generuje MixStream. Podgląd pozwala ukryć szczegóły. Grafiki nie zawierają adresu e-mail, identyfikatora konta ani zewnętrznych okładek. Przykładowe dane demonstracji istnieją tylko w pamięci otwartej strony.
+- Udostępniane grafiki PNG generuje MixStream. Podgląd pozwala ukryć szczegóły. Grafiki nie zawierają adresu e-mail, identyfikatora konta ani zewnętrznych okładek.
 
 ## Prezentacja Wrapped
 

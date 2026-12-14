@@ -18,30 +18,6 @@ type Props = {
 }
 const dayZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 const dateString = (value?: number) => value === undefined ? undefined : new Date(value).toISOString()
-const demos = [
-  ['Neonowy deszcz', 'Nocny Tramwaj'], ['Ostatnia stacja', 'Kolektyw Światło'], ['Bez pośpiechu', 'Ciepłe Fale'],
-  ['O północy', 'Kolektyw Światło'], ['Między blokami', 'Nocny Tramwaj'], ['Świt nad rzeką', 'Lena Północ'],
-] as const
-const demoInfo = (song: Song): Metadata => {
-  const track = Number(song.id)
-  const [title, artist] = demos[track] ?? demos[0]
-  const genre = ['Techno', 'House', 'Rap', 'Ambient', 'Dance', 'Indie Rock'][track]
-  return { title, artist, genre, duration: 180, status: 'ok' }
-}
-function demoEvents(year: number): ListeningEvent[] {
-  const rotation = [0, 1, 0, 2, 1, 0, 3, 2, 0, 1, 4, 0, 2, 1, 5, 0, 3, 2]
-  return Array.from({ length: 60 }, (_, index) => {
-    const start = Date.UTC(year, index % 12, 1 + index % 25, index % 7 + 16)
-    return {
-      event_id: String(index), play_id: String(index), session_id: String(Math.floor(index / 4)),
-      device: index % 4 === 0 ? 'windows' : index % 4 === 1 ? 'web' : 'android',
-      source: 'soundcloud', kind: 'progress', track_id: String(rotation[index % rotation.length]),
-      track_url: '', playlist_id: 'demo', shuffled: index % 3 === 0,
-      started_at: new Date(start).toISOString(), ended_at: new Date(start + 45000).toISOString(),
-      media_start_ms: 0, media_end_ms: 45000, duration_ms: 180000, heard_ms: 45000,
-    }
-  })
-}
 function nameFromUrl(song: Song) {
   try {
     const tail = new URL(song.url).pathname.split('/').filter(Boolean).at(-1)
@@ -145,7 +121,7 @@ function Statistics({ t, account, musicPlaying, listening, playlists, info, prim
   const [limit, setLimit] = useState(10)
   const [historyLimit, setHistoryLimit] = useState(30)
   const [story, setStory] = useState<{
-    demo: boolean; result: Report; year: number; soundtrack: ReturnType<typeof prepareWrappedSoundtrack>
+    result: Report; year: number; soundtrack: ReturnType<typeof prepareWrappedSoundtrack>
   }>()
   const [compare, setCompare] = useState(false)
   const [notice, setNotice] = useState('')
@@ -176,7 +152,6 @@ function Statistics({ t, account, musicPlaying, listening, playlists, info, prim
     [spanData.events, zone, selected.start, selected.end, filters, info, source, customReady])
   const yearReport = useMemo(() => report(yearData.events, zone, annual, {}, info), [yearData.events, zone, year, info])
   const compareReport = useMemo(() => report(lastYear.events, zone, previous, {}, info), [lastYear.events, zone, year, info])
-  const sample = useMemo(() => report(demoEvents(currentYear), zone, {}, {}, demoInfo), [currentYear, zone])
   const keys = new Map<string, Song>()
   for (const { song } of [...result.tracks.slice(0, 100), ...yearReport.tracks.slice(0, 100), ...compareReport.tracks.slice(0, 20)]) {
     if (!info(song)) keys.set(songKey(song), song)
@@ -200,11 +175,9 @@ function Statistics({ t, account, musicPlaying, listening, playlists, info, prim
     ? t(`Historia od ${firstDay}`, `History from ${firstDay}`) : undefined
   const visiblePlaylists = new Set(spanData.events.map(row => row.playlist_id).filter(id => id !== null))
 
-  function openStory(demo: boolean) {
-    const storyReport = demo ? sample : yearReport
-    const theme = selectWrappedTheme(storyReport, demo ? demoInfo : info)
-    setStory({ demo, result: storyReport, year: demo ? currentYear : year,
-      soundtrack: prepareWrappedSoundtrack(theme, musicPlaying) })
+  function openStory() {
+    const theme = selectWrappedTheme(yearReport, info)
+    setStory({ result: yearReport, year, soundtrack: prepareWrappedSoundtrack(theme, musicPlaying) })
   }
 
   async function save() {
@@ -237,8 +210,7 @@ function Statistics({ t, account, musicPlaying, listening, playlists, info, prim
       <div className="button-row">
         <select aria-label={t('Rok podsumowania', 'Summary year')} value={year} onChange={event => setYear(Number(event.target.value))}>
           {years.map(value => <option key={value}>{value}</option>)}</select>
-        <button className="button primary" disabled={!hasAnnual} onClick={() => openStory(false)}>{t('Odkryj swój Wrapped', 'Open your Wrapped')}</button>
-        <button className="button subtle" onClick={() => openStory(true)}>{t('Zobacz demonstrację', 'View demo')}</button>
+        <button className="button primary" disabled={!hasAnnual} onClick={openStory}>{t('Odkryj swój Wrapped', 'Open your Wrapped')}</button>
         {hasAnnual && <button className="button subtle" disabled={saving} onClick={() => void save()}>{t('Zapisz moje TOP 100', 'Save my Top 100')}</button>}
         {year > minYear && <button className="button subtle" onClick={() => setCompare(value => !value)}>{t('Porównaj lata', 'Compare years')}</button>}
       </div>
@@ -346,12 +318,10 @@ function Statistics({ t, account, musicPlaying, listening, playlists, info, prim
         {t('Usuń statystyki z wybranego okresu', 'Delete stats for this period')}</button>}
     </>}
     {notice && <p role="status">{notice}</p>}
-    {story && <WrappedStory result={story.result} year={story.year} t={t} locale={locale}
-      title={story.demo ? song => demoInfo(song).title : title} listName={story.demo ? () => 'Po zmroku' : listName}
-      topImage={!story.demo && story.result.tracks[0] ? info(story.result.tracks[0].song)?.image : undefined}
-      coverage={story.demo ? t('Przykładowe dane', 'Sample data') : coverInfo}
-      soundtrack={story.soundtrack} musicPlaying={musicPlaying}
-      close={() => setStory(undefined)} save={() => void save()} demo={story.demo} live={story.year === currentYear}/>}
+    {story && <WrappedStory result={story.result} year={story.year} t={t} locale={locale} title={title} listName={listName}
+      topImage={story.result.tracks[0] ? info(story.result.tracks[0].song)?.image : undefined}
+      coverage={coverInfo} soundtrack={story.soundtrack} musicPlaying={musicPlaying}
+      close={() => setStory(undefined)} save={() => void save()} live={story.year === currentYear}/>}
     {remove && <Dialog title={t('Usunąć te odsłuchy?', 'Delete this listening activity?')} close={() => setRemove(undefined)} t={t}>
       <p>{t('Usunięte odtworzenia znikną również z rankingów i podsumowań.', 'Deleted plays will also disappear from rankings and summaries.')}</p>
       <button className="button danger" disabled={saving} onClick={async () => {

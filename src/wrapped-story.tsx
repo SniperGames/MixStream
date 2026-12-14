@@ -88,7 +88,7 @@ function background(ctx: CanvasRenderingContext2D, width: number, height: number
   ctx.restore()
 }
 
-function drawCard(card: Card, year: number, ratio: Ratio, tone: string, demo: boolean) {
+function drawCard(card: Card, year: number, ratio: Ratio, tone: string) {
   const [width, height] = ratios[ratio]
   const canvas = document.createElement('canvas')
   canvas.width = width
@@ -100,7 +100,7 @@ function drawCard(card: Card, year: number, ratio: Ratio, tone: string, demo: bo
   const max = width - margin * 2
   ctx.fillStyle = '#ffbd9d'
   ctx.font = 'bold 46px sans-serif'
-  ctx.fillText(`MixStream Wrapped ${year}${demo ? ' · Demo' : ''}`, margin, 122, max)
+  ctx.fillText(`MixStream Wrapped ${year}`, margin, 122, max)
   ctx.fillStyle = '#fff6ff'
   ctx.font = 'bold 48px sans-serif'
   ctx.fillText(card.label, margin, height * 0.37, max)
@@ -177,10 +177,10 @@ function StoryArt({ look }: { look: Look }) {
 }
 
 export function WrappedStory({ result, year, locale, t, title, listName, close, save, soundtrack, musicPlaying,
-  topImage, demo = false, live = false, coverage }: {
+  topImage, live = false, coverage }: {
   result: Report; year: number; locale: string; t: Translate; title(song: Song): string; listName(id: string): string
   close(): void; save(): void; soundtrack: Soundtrack; musicPlaying: boolean; topImage?: string
-  demo?: boolean; live?: boolean; coverage?: string
+  live?: boolean; coverage?: string
 }) {
   const [index, setIndex] = useState(0)
   const [autoplay, setAutoplay] = useState(true)
@@ -325,7 +325,7 @@ export function WrappedStory({ result, year, locale, t, title, listName, close, 
     if (current.sensitive && redact[current.sensitive]) return { look: current.look, label: current.label, value: String(year) }
     return { ...current, list: index === finish && !redact.track ? tracks : current.list }
   }
-  const image = share ? drawCard(exportedCard(), year, ratio, tone, demo) : ''
+  const image = share ? drawCard(exportedCard(), year, ratio, tone) : ''
   async function shareImage() {
     try {
       const file = new File([await (await fetch(image)).blob()], `MixStream-Wrapped-${year}.png`, { type: 'image/png' })
@@ -347,7 +347,7 @@ export function WrappedStory({ result, year, locale, t, title, listName, close, 
       }
     }}>
     <header className="wrapped-header">
-      <div><strong>MixStream Wrapped</strong><small>{demo ? t('Demonstracja', 'Demo') : live ? t('Podgląd na żywo', 'Live preview') : year}</small></div>
+      <div><strong>MixStream Wrapped</strong><small>{live ? t('Podgląd na żywo', 'Live preview') : year}</small></div>
       <div className="wrapped-header-actions">
         <IconButton
           label={musicPlaying ? t('Trwa odtwarzanie utworu z kolejki', 'A track is playing from your queue') : soundOn
@@ -404,7 +404,7 @@ export function WrappedStory({ result, year, locale, t, title, listName, close, 
       <button type="button" className="button subtle" aria-expanded={share} onClick={() => setShare(value => !value)}>
         <Share2 size={16}/>{t('Udostępnij', 'Share')}</button>
       {index === finish && <button type="button" className="button subtle" onClick={replay} disabled={share}><RotateCcw size={16}/>{t('Obejrzyj ponownie', 'Replay')}</button>}
-      {index === finish && !demo && <button type="button" className="button primary" onClick={save} disabled={share}>{t('Zapisz moje TOP 100', 'Save my Top 100')}</button>}
+      {index === finish && <button type="button" className="button primary" onClick={save} disabled={share}>{t('Zapisz moje TOP 100', 'Save my Top 100')}</button>}
     </footer>
     {share && <section className="wrapped-share">
       <h3>{t('Podgląd grafiki', 'Image preview')}</h3>
