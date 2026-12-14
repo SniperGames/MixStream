@@ -6,7 +6,7 @@ export type Progress = (loaded: number, total?: number) => void
 type Page = { items?: SongInfo[]; playlist?: string; skipped?: number; next?: string; total?: number }
 
 export type SoundRow = {
-  urn?: string; id?: number | string; title?: string; user?: { username?: string; avatar_url?: string }
+  urn?: string; id?: number | string; title?: string; genre?: string; user?: { username?: string; avatar_url?: string }
   duration?: number; full_duration?: number; permalink_url?: string; artwork_url?: string
   policy?: string; access?: string; playable?: boolean; track_count?: number
 }
@@ -93,6 +93,7 @@ export function soundInfo(row: SoundRow | null, origin?: string): SongInfo | nul
     song: { source: 'soundcloud', id: 'soundcloud:tracks:' + rawId, url: parsed.url, origin },
     metadata: {
       title: row.title, artist: row.user?.username ?? '',
+      genre: typeof row.genre === 'string' ? row.genre.trim().slice(0, 80) || undefined : undefined,
       image: coverUrl(row.artwork_url ?? row.user?.avatar_url),
       duration: Number(row.duration ?? 0) / 1000,
       status: row.policy === 'BLOCK' || row.access === 'blocked' || row.playable === false ? 'unavailable' :

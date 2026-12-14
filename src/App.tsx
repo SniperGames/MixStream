@@ -677,7 +677,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
     go('playlist', id)
   }
   const listeningViewProps = {
-    account: !!accountId, listening, playlists, t, locateSettings: () => go('settings'),
+    account: !!accountId, musicPlaying: active || playerStatus === 'loading', listening, playlists, t, locateSettings: () => go('settings'),
     info, prime: primeListeningMetadata, queue: (song: Song) => queueTrack(song),
     play: (song: Song) => {
       const list = { ...makePlaylist(''), tracks: [makeEntry(song)] }

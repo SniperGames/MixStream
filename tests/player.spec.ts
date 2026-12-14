@@ -685,6 +685,7 @@ test('counts automatically queued and shuffled SoundCloud tracks, syncs them, an
   await page.getByRole('button', { name: 'Zobacz demonstrację' }).click()
   const story = page.getByRole('dialog')
   await expect(story.getByText('Demonstracja')).toBeVisible()
+  await expect(story.getByRole('button', { name: 'Trwa odtwarzanie utworu z kolejki' })).toBeDisabled()
   await story.getByRole('button', { name: 'Następna plansza' }).click()
   await expect(story.getByRole('heading', { name: '45 min' })).toBeVisible()
   await story.getByRole('button', { name: 'Udostępnij', exact: true }).click()

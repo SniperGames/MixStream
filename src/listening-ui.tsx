@@ -2,14 +2,15 @@ import { BarChart3, CalendarDays, ChartNoAxesColumn, Clock3, Headphones, ListPlu
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { type Device, type ListeningEvent } from './listening'
 import type { Listening } from './listening-cloud'
-import { clockText, localDay, periods, report, timeRange, yearRange, type Period, type TimeRange } from './listening-report'
+import { clockText, localDay, periods, report, timeRange, yearRange, type Period, type Report, type TimeRange } from './listening-report'
 import { songKey, type Metadata, type Playlist, type Song } from './model'
 import { Cover, Dialog, IconButton, PlatformTag, type Translate } from './ui'
-import { DashboardChart, deviceName, ListeningCalendar, wrappedCover, WrappedStory } from './wrapped-story'
+import { DashboardChart, deviceName, ListeningCalendar, prepareWrappedSoundtrack, wrappedCover, WrappedStory } from './wrapped-story'
+import { selectWrappedTheme } from './wrapped-soundtrack'
 import './listening.css'
 
 type Props = {
-  account: boolean; listening: Listening; playlists: Playlist[]; t: Translate; locateSettings(): void
+  account: boolean; musicPlaying: boolean; listening: Listening; playlists: Playlist[]; t: Translate; locateSettings(): void
   info(song: Song): Metadata | undefined; prime(songs: Song[], signal: AbortSignal): void
   play(song: Song): void; queue(song: Song): void; saveSong(song: Song): void
   saveList(year: number, songs: Song[], cover: string): Promise<void>
@@ -22,16 +23,19 @@ const demos = [
   ['O północy', 'Kolektyw Światło'], ['Między blokami', 'Nocny Tramwaj'], ['Świt nad rzeką', 'Lena Północ'],
 ] as const
 const demoInfo = (song: Song): Metadata => {
-  const [title, artist] = demos[Number(song.id)] ?? demos[0]
-  return { title, artist, duration: 180, status: 'ok' }
+  const track = Number(song.id)
+  const [title, artist] = demos[track] ?? demos[0]
+  const genre = ['Techno', 'House', 'Rap', 'Ambient', 'Dance', 'Indie Rock'][track]
+  return { title, artist, genre, duration: 180, status: 'ok' }
 }
 function demoEvents(year: number): ListeningEvent[] {
+  const rotation = [0, 1, 0, 2, 1, 0, 3, 2, 0, 1, 4, 0, 2, 1, 5, 0, 3, 2]
   return Array.from({ length: 60 }, (_, index) => {
     const start = Date.UTC(year, index % 12, 1 + index % 25, index % 7 + 16)
     return {
       event_id: String(index), play_id: String(index), session_id: String(Math.floor(index / 4)),
       device: index % 4 === 0 ? 'windows' : index % 4 === 1 ? 'web' : 'android',
-      source: 'soundcloud', kind: 'progress', track_id: String(index % demos.length),
+      source: 'soundcloud', kind: 'progress', track_id: String(rotation[index % rotation.length]),
       track_url: '', playlist_id: 'demo', shuffled: index % 3 === 0,
       started_at: new Date(start).toISOString(), ended_at: new Date(start + 45000).toISOString(),
       media_start_ms: 0, media_end_ms: 45000, duration_ms: 180000, heard_ms: 45000,
@@ -131,7 +135,7 @@ function Privacy({ listening, account, t }: Props) {
   </section>
 }
 
-function Statistics({ t, account, listening, playlists, info, prime, play, queue, saveSong, saveList, locateSettings }: Props) {
+function Statistics({ t, account, musicPlaying, listening, playlists, info, prime, play, queue, saveSong, saveList, locateSettings }: Props) {
   const [period, setPeriod] = useState<Period>('year')
   const [custom, setCustom] = useState<[string, string]>(['', ''])
   const [filteredDevice, setDevice] = useState<Device | ''>('')
@@ -140,7 +144,9 @@ function Statistics({ t, account, listening, playlists, info, prime, play, queue
   const [search, setSearch] = useState('')
   const [limit, setLimit] = useState(10)
   const [historyLimit, setHistoryLimit] = useState(30)
-  const [story, setStory] = useState<'real' | 'demo'>()
+  const [story, setStory] = useState<{
+    demo: boolean; result: Report; year: number; soundtrack: ReturnType<typeof prepareWrappedSoundtrack>
+  }>()
   const [compare, setCompare] = useState(false)
   const [notice, setNotice] = useState('')
   const [saving, setSaving] = useState(false)
@@ -194,12 +200,21 @@ function Statistics({ t, account, listening, playlists, info, prime, play, queue
     ? t(`Historia od ${firstDay}`, `History from ${firstDay}`) : undefined
   const visiblePlaylists = new Set(spanData.events.map(row => row.playlist_id).filter(id => id !== null))
 
+  function openStory(demo: boolean) {
+    const storyReport = demo ? sample : yearReport
+    const theme = selectWrappedTheme(storyReport, demo ? demoInfo : info)
+    setStory({ demo, result: storyReport, year: demo ? currentYear : year,
+      soundtrack: prepareWrappedSoundtrack(theme, musicPlaying) })
+  }
+
   async function save() {
-    if (saving || !hasAnnual) return
-    const songs = yearReport.tracks.filter(row => row.plays > 0).slice(0, 100).map(row => row.song)
+    if (saving || (!hasAnnual && !story)) return
+    const reportToSave = story?.result ?? yearReport
+    const songs = reportToSave.tracks.filter(row => row.plays > 0).slice(0, 100).map(row => row.song)
     if (!songs.length) { setNotice(t('Brakuje zaliczonych odtworzeń do utworzenia playlisty.', 'A playlist needs at least one counted play.')); return }
     setSaving(true)
-    try { await saveList(year, songs, wrappedCover(year)); setStory(undefined) }
+    const playlistYear = story?.year ?? year
+    try { await saveList(playlistYear, songs, wrappedCover(playlistYear)); setStory(undefined) }
     catch { setNotice(t('Nie udało się zapisać playlisty.', 'Could not save playlist.')) }
     finally { setSaving(false) }
   }
@@ -222,8 +237,8 @@ function Statistics({ t, account, listening, playlists, info, prime, play, queue
       <div className="button-row">
         <select aria-label={t('Rok podsumowania', 'Summary year')} value={year} onChange={event => setYear(Number(event.target.value))}>
           {years.map(value => <option key={value}>{value}</option>)}</select>
-        <button className="button primary" disabled={!hasAnnual} onClick={() => setStory('real')}>{t('Odkryj swój Wrapped', 'Open your Wrapped')}</button>
-        <button className="button subtle" onClick={() => setStory('demo')}>{t('Zobacz demonstrację', 'View demo')}</button>
+        <button className="button primary" disabled={!hasAnnual} onClick={() => openStory(false)}>{t('Odkryj swój Wrapped', 'Open your Wrapped')}</button>
+        <button className="button subtle" onClick={() => openStory(true)}>{t('Zobacz demonstrację', 'View demo')}</button>
         {hasAnnual && <button className="button subtle" disabled={saving} onClick={() => void save()}>{t('Zapisz moje TOP 100', 'Save my Top 100')}</button>}
         {year > minYear && <button className="button subtle" onClick={() => setCompare(value => !value)}>{t('Porównaj lata', 'Compare years')}</button>}
       </div>
@@ -331,10 +346,12 @@ function Statistics({ t, account, listening, playlists, info, prime, play, queue
         {t('Usuń statystyki z wybranego okresu', 'Delete stats for this period')}</button>}
     </>}
     {notice && <p role="status">{notice}</p>}
-    {story && <WrappedStory result={story === 'demo' ? sample : yearReport} year={story === 'demo' ? currentYear : year} t={t} locale={locale}
-      title={story === 'demo' ? song => demoInfo(song).title : title} listName={story === 'demo' ? () => 'Po zmroku' : listName}
-      coverage={story === 'demo' ? t('Przykładowe dane', 'Sample data') : coverInfo}
-      close={() => setStory(undefined)} save={() => void save()} demo={story === 'demo'} live={year === currentYear}/>}
+    {story && <WrappedStory result={story.result} year={story.year} t={t} locale={locale}
+      title={story.demo ? song => demoInfo(song).title : title} listName={story.demo ? () => 'Po zmroku' : listName}
+      topImage={!story.demo && story.result.tracks[0] ? info(story.result.tracks[0].song)?.image : undefined}
+      coverage={story.demo ? t('Przykładowe dane', 'Sample data') : coverInfo}
+      soundtrack={story.soundtrack} musicPlaying={musicPlaying}
+      close={() => setStory(undefined)} save={() => void save()} demo={story.demo} live={story.year === currentYear}/>}
     {remove && <Dialog title={t('Usunąć te odsłuchy?', 'Delete this listening activity?')} close={() => setRemove(undefined)} t={t}>
       <p>{t('Usunięte odtworzenia znikną również z rankingów i podsumowań.', 'Deleted plays will also disappear from rankings and summaries.')}</p>
       <button className="button danger" disabled={saving} onClick={async () => {

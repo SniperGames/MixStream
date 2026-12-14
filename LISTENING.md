@@ -12,6 +12,10 @@ Statystyki są domyślnie wyłączone. Zaloguj się i włącz je w **Ustawienia 
 - Raporty miesięczne, dzienne i roczne używają ustawionej strefy czasowej. Podgląd bieżącego roku aktualizuje się po synchronizacji. Archiwum jest obliczane z historii, więc usunięcie odsłuchu zmienia również archiwalne wyniki.
 - Udostępniane grafiki PNG generuje MixStream. Podgląd pozwala ukryć szczegóły. Grafiki nie zawierają adresu e-mail, identyfikatora konta ani zewnętrznych okładek. Przykładowe dane demonstracji istnieją tylko w pamięci otwartej strony.
 
+## Prezentacja Wrapped
+
+Plansze odtwarzają się automatycznie po otwarciu podsumowania. Możesz wstrzymać pokaz lub przeskakiwać między planszami. Podgląd grafiki i przełączenie karty wstrzymują pokaz. Wrapped wybiera jeden z trzech autorskich podkładów według czasu spędzonego z gatunkami podanymi w metadanych SoundCloud. Gdy nie widać wyraźnej przewagi, bierze pod uwagę pory i długość sesji oraz różnorodność utworów. Podkład można wyciszyć osobnym przyciskiem. Gdy w MixStream trwa odtwarzanie utworu z kolejki, podkład czeka na zakończenie tego odsłuchu.
+
 ## Zapis i usuwanie
 
 Każdy odcinek zapisu dostaje unikalny identyfikator. Klient zapisuje odcinki w lokalnym buforze i wysyła je partiami. Przerwanie procesu może spowodować utratę bieżącego, jeszcze niewysłanego odcinka. Serwer odrzuca zduplikowane zdarzenia i zapis ze starszą wersją zgody. Stare, oczekujące zdarzenia po usunięciu historii są odrzucane na wszystkich urządzeniach, aby nie przywracać skasowanych odsłuchów.

@@ -3,6 +3,7 @@ export type Song = { source: Platform; id: string; url: string; origin?: string;
 export type Metadata = {
   title: string
   artist: string
+  genre?: string
   image?: string
   duration: number
   status: 'ok' | 'preview' | 'unavailable'
