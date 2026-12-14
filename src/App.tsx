@@ -1011,7 +1011,7 @@ function Workspace({ accountId, email }: { accountId?: string; email?: string })
           <Download size={17} aria-hidden="true" />
         </a>
         <a className="button subtle app-download-option"
-          href={appReleaseDownloads + 'android-1.0.3/MixStream-Android-1.0.3.apk'}>
+          href={appReleaseDownloads + 'android-1.0.4/MixStream-Android-1.0.4.apk'}>
           <Smartphone size={21} aria-hidden="true" />
           <span><strong>Android</strong><small>Android 7+ · APK</small></span>
           <Download size={17} aria-hidden="true" />
