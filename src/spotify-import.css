@@ -1,0 +1,23 @@
+dialog:has(.spotify-import) { width: min(660px, calc(100% - 24px)); }
+.spotify-import { display: grid; gap: 12px; }
+.spotify-file, .spotify-review-original { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.spotify-file { border-top: 1px solid var(--border); padding-top: 12px; }
+.spotify-review-original a { font-size: 13px; }
+.spotify-review-nav, .spotify-search, .spotify-result, .spotify-choice { display: flex; align-items: end; gap: 8px; }
+dialog .spotify-search { display: flex; }
+.spotify-review-nav label, .spotify-search label { flex: 1; min-width: 0; }
+.spotify-choice { justify-content: space-between; align-items: center; }
+.spotify-results { display: grid; gap: 6px; padding: 0; margin: 0; list-style: none; }
+.spotify-results li { background: var(--surface); border-radius: 9px; padding: 7px; }
+.spotify-result { align-items: center; }
+.spotify-preview-button {
+  flex: 1; min-width: 0; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center;
+  gap: 8px; text-align: left; background: transparent; padding: 2px;
+}
+.spotify-preview-button .cover { width: 40px; height: 40px; }
+.spotify-preview-button strong, .spotify-preview-button small { display: block; overflow-wrap: anywhere; }
+.spotify-preview-button small { color: var(--muted); }
+.spotify-preview {
+  display: block; width: 100%; aspect-ratio: 16 / 9; min-height: 200px; border: 0; border-radius: 6px;
+  margin-top: 8px; background: #110f16;
+}

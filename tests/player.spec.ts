@@ -593,6 +593,108 @@ test('plays across providers and restores a reordered account queue in a second 
   } finally { await Promise.all(windows.map(window => window.close())) }
 })
 
+test('previews Spotify matches independently and imports only confirmed tracks in playlist order', async ({ page }) => {
+  const account = 'de03e235-a33f-47b6-aed3-f2995fcbd493'
+  const playlist = { id: 'list-1', name: 'Playlista odtwarzana', tracks: rows.slice(0, 3).map(row => ({
+    id: 'track-' + row.id, song: { source: 'soundcloud', id: 'soundcloud:tracks:' + row.id, url: row.permalink_url },
+  })) }
+  const match = (id: string, title: string) => ({
+    song: { source: 'youtube', id, url: 'https://www.youtube.com/watch?v=' + id },
+    metadata: { title, artist: 'Kanał testowy', duration: 123, status: 'ok' },
+  })
+  const first = match('0123456789a', 'Pierwsze nagranie')
+  const second = match('0123456789b', 'Drugie nagranie')
+  const wrong = match('0123456789c', 'Wersja koncertowa')
+  let saved: { version: number; state: unknown } = { version: 1, state: { playlists: [playlist] } }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fakeSource(page, false, 3)
+  await page.addInitScript(id => localStorage.setItem('sb-mixstream-test-auth-token', JSON.stringify({
+    access_token: 'fixture', refresh_token: 'fixture-refresh', token_type: 'bearer',
+    expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600,
+    user: { id, email: 'test@example.invalid', aud: 'authenticated' },
+  })), account)
+  await page.route('https://mixstream-test.supabase.co/**', async route => {
+    const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' }
+    const request = route.request()
+    if (request.method() === 'OPTIONS') { await route.fulfill({ status: 204, headers }); return }
+    const send = (json: unknown) => route.fulfill({ status: 200, json, headers })
+    switch (new URL(request.url()).pathname) {
+      case '/functions/v1/music': {
+        const body = request.postDataJSON()
+        if (body.action === 'capabilities') { await send({ youtube: true, sound: false }); break }
+        if (body.action === 'spotifyTrack') { await send({ title: 'Pierwszy utwór' }); break }
+        if (body.action === 'searchYouTube') {
+          await send({ items: body.query.includes('Drugi') ? [wrong, second] : [wrong, first] })
+          break
+        }
+        if (body.action === 'youtubeVideos') { await send({ items: [first, second, wrong] }); break }
+        await route.abort()
+        break
+      }
+      case '/rest/v1/music_state': await send([saved]); break
+      case '/rest/v1/rpc/save_music_state': {
+        saved = { version: saved.version + 1, state: request.postDataJSON().snapshot }
+        await send(saved.version)
+        break
+      }
+      case '/rest/v1/listening_preferences': await send([]); break
+      default: await route.abort()
+    }
+  })
+  await page.route('https://www.youtube-nocookie.com/embed/**', route =>
+    route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<button onclick="this.textContent=\'Odtwarzam podgląd\'">Odtwórz podgląd</button>' }))
+
+  await page.goto('/')
+  await page.getByRole('button', { name: /^Playlista odtwarzana/ }).first().click()
+  await page.locator('.track-row').first().getByRole('button', { name: /Test 001/ }).click()
+  const pause = page.locator('footer').locator('[aria-label="Wstrzymaj"]')
+  await expect(pause).toBeVisible()
+  await page.locator('main').getByRole('button', { name: 'Importuj', exact: true }).click()
+  await page.getByRole('dialog').getByRole('textbox').fill('https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl?si=test')
+  await page.getByRole('dialog').getByRole('button', { name: 'Importuj', exact: true }).click()
+  const review = page.getByRole('dialog', { name: 'Importuj ze Spotify' })
+  await review.getByRole('button', { name: 'Znajdź wersje na YouTube' }).click()
+  await expect(review.getByRole('button', { name: 'Dodaj wybrane (0)' })).toBeDisabled()
+  await review.getByRole('button', { name: 'Odsłuchaj Pierwsze nagranie' }).click()
+  const preview = review.frameLocator('iframe')
+  await preview.getByRole('button', { name: 'Odtwórz podgląd' }).click()
+  await expect(preview.getByRole('button', { name: 'Odtwarzam podgląd' })).toBeVisible()
+  await expect(pause).toBeVisible()
+  await expect(page.locator('.queue-peek')).toContainText('Test 002')
+  await page.evaluate(() => window.dispatchEvent(new Event('mixstream-fixture-sound-finished')))
+  await expect(page.locator('footer')).toContainText('Test 002')
+  await expect(pause).toBeVisible()
+  await review.getByRole('button', { name: 'Anuluj', exact: true }).click()
+  await expect(review).toHaveCount(0)
+  await expect(page.locator('.track-row strong')).toHaveText(['Test 001', 'Test 002', 'Test 003'])
+
+  await page.locator('main').getByRole('button', { name: 'Importuj', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Importuj ze Spotify', exact: true }).click()
+  await review.getByLabel('Playlista z eksportu danych Spotify').setInputFiles({
+    name: 'Playlist1.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ playlists: [{ name: 'Playlista Spotify', items: [
+      { track: { trackName: 'Pierwszy utwór', artistName: 'Wykonawca' } },
+      null, { track: null },
+      { track: { trackName: 'Drugi utwór', artistName: 'Wykonawca' } },
+    ] }] })),
+  })
+  await review.getByRole('button', { name: 'Przejdź do wyboru utworów' }).click()
+  await review.getByRole('button', { name: 'Odsłuchaj Wersja koncertowa' }).click()
+  await expect(review.locator('iframe')).toHaveCount(1)
+  await review.getByRole('button', { name: 'Następny utwór do dopasowania' }).click()
+  await expect(review.locator('iframe')).toHaveCount(0)
+  await review.getByRole('button', { name: 'Wybierz Drugie nagranie' }).click()
+  await review.getByRole('button', { name: 'Poprzedni utwór do dopasowania' }).click()
+  await review.getByRole('button', { name: 'Wybierz Pierwsze nagranie' }).click()
+  await expect(page.locator('.track-row')).toHaveCount(3)
+  await review.getByRole('button', { name: 'Dodaj wybrane (2)' }).click()
+  await expect(review.getByRole('status')).toContainText('Dodano utwory · 2')
+  await review.getByRole('button', { name: 'Gotowe' }).click()
+  await expect(page.locator('.track-row strong')).toHaveText(['Test 001', 'Test 002', 'Test 003', 'Pierwsze nagranie', 'Drugie nagranie'])
+  await expect(page.locator('.queue-peek .queue-track strong')).toHaveText(['Test 003'])
+  await expect(pause).toBeVisible()
+})
+
 test('counts queued and shuffled SoundCloud tracks and presents the synchronized listens in Wrapped', async ({ page }) => {
   const account = 'de03e235-a33f-47b6-aed3-f2995fcbd493'
   const generation = '6b9b8cb9-aeb3-4f66-990e-65af17e592cc'

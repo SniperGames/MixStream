@@ -60,6 +60,36 @@ async function videos(ids: string[]) {
 
 type Video = Awaited<ReturnType<typeof videos>>[number]
 const publicVideos = new Map<string, { item?: Video; expires: number }>()
+const youtubeSearches = new Map<string, { items: Video[]; expires: number }>()
+
+async function takeQuota(userId: string, cost: number) {
+  const { data: allowed, error } = await admin.rpc('take_music_quota', { owner_id: userId, cost })
+  if (error) throw new HttpError(502, 'upstream')
+  if (!allowed) throw new HttpError(429, 'quota')
+}
+
+async function searchYouTube(query: string, userId: string) {
+  const key = query.toLowerCase()
+  const cached = youtubeSearches.get(key)
+  if (cached && cached.expires > Date.now()) return { items: cached.items }
+  await takeQuota(userId, 15)
+  const result = await yt('search', {
+    part: 'snippet', type: 'video', videoEmbeddable: 'true', maxResults: '6', q: query,
+  })
+  const ids: string[] = result.items.flatMap((row: Rec) => {
+    const id = row.id?.videoId
+    return typeof id === 'string' && videoId.test(id) ? [id] : []
+  })
+  const details = new Map((await videos(ids)).filter((item: Video) => item.metadata.status === 'ok')
+    .map((item: Video) => [item.song.id, item]))
+  const items = ids.flatMap(id => details.get(id) ?? [])
+  if (youtubeSearches.size >= 300) {
+    const oldest = youtubeSearches.keys().next().value
+    if (oldest) youtubeSearches.delete(oldest)
+  }
+  youtubeSearches.set(key, { items, expires: Date.now() + 60 * 60 * 1000 })
+  return { items }
+}
 
 async function publicPlaylistVideos(body: Record<string, unknown>) {
   if (typeof body.playlist !== 'string' || !publicListId.test(body.playlist) || !Array.isArray(body.ids)) {
@@ -149,10 +179,21 @@ function soundTrack(row: Rec) {
 Deno.serve(endpoint(async (body, userId) => {
   const action = body.action
   if (action === 'capabilities') return { youtube: Boolean(youtubeKey), sound: Boolean(soundId && soundSecret) }
-  const cost = action === 'similarYouTube' ? 100 : action === 'youtubeList' ? 2 : 1
-  const { data: allowed, error } = await admin.rpc('take_music_quota', { owner_id: userId, cost })
-  if (error) throw new HttpError(502, 'upstream')
-  if (!allowed) throw new HttpError(429, 'quota')
+  if (action === 'searchYouTube') {
+    const query = typeof body.query === 'string' ? body.query.trim().replace(/\s+/g, ' ') : ''
+    if (query.length < 2 || query.length > 200) throw new HttpError(400, 'request')
+    return searchYouTube(query, userId)
+  }
+  await takeQuota(userId, action === 'similarYouTube' ? 100 : action === 'youtubeList' ? 2 : 1)
+
+  if (action === 'spotifyTrack') {
+    if (typeof body.id !== 'string' || !/^[a-zA-Z0-9]{22}$/.test(body.id)) throw new HttpError(400, 'request')
+    const url = new URL('https://open.spotify.com/oembed')
+    url.searchParams.set('url', 'https://open.spotify.com/track/' + body.id)
+    const metadata = await json(url, { redirect: 'error' })
+    if (typeof metadata.title !== 'string' || !metadata.title.trim()) throw new HttpError(404, 'unavailable')
+    return { title: metadata.title.trim().slice(0, 200) }
+  }
 
   if (action === 'youtubeVideos' && Array.isArray(body.ids)) {
     const ids = body.ids.filter(id => typeof id === 'string' && videoId.test(id)).slice(0, 50)
