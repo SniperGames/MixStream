@@ -656,6 +656,7 @@ test('previews Spotify matches independently and imports only confirmed tracks i
   await review.getByRole('button', { name: 'Znajdź wersje na YouTube' }).click()
   await expect(review.getByRole('button', { name: 'Dodaj wybrane (0)' })).toBeDisabled()
   await review.getByRole('button', { name: 'Odsłuchaj Pierwsze nagranie' }).click()
+  await expect(review.locator('iframe')).toHaveAttribute('src', /[?&]origin=http%3A%2F%2Flocalhost%3A4173/)
   const preview = review.frameLocator('iframe')
   await preview.getByRole('button', { name: 'Odtwórz podgląd' }).click()
   await expect(preview.getByRole('button', { name: 'Odtwarzam podgląd' })).toBeVisible()

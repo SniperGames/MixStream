@@ -32,6 +32,7 @@ export function SpotifyImportDialog({ t, initialLink, available, close, apply, m
   const track = list?.tracks[index]
   const selectedCount = Object.keys(chosen).length
   const spotify = spotifyUrl(link)
+  const previewParams = new URLSearchParams({ autoplay: '1', playsinline: '1', enablejsapi: '1', origin: location.origin })
 
   useEffect(() => {
     function dismissHiddenPreview() {
@@ -242,7 +243,7 @@ export function SpotifyImportDialog({ t, initialLink, available, close, apply, m
                   {selected ? <><Check size={16} />{t('Wybrano', 'Selected')}</> : t('Wybierz', 'Select')}
                 </button>
               </div>
-              {opened && <iframe className="spotify-preview" src={'https://www.youtube-nocookie.com/embed/' + id + '?autoplay=1&playsinline=1'}
+              {opened && <iframe className="spotify-preview" src={'https://www.youtube-nocookie.com/embed/' + id + '?' + previewParams}
                 title={t('Podgląd YouTube', 'YouTube preview') + ' · ' + item.metadata.title}
                 allow="autoplay; encrypted-media; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" />}
             </li>
