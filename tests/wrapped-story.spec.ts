@@ -7,15 +7,16 @@ const account = 'de03e235-a33f-47b6-aed3-f2995fcbd493'
 
 test('Wrapped starts automatically and pauses for sharing or when the visitor pauses the story', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  const history = wrappedHistory(2026)
-  await page.addInitScript(({ account, trackKey, metadata }) => {
+  const testTime = new Date('2026-07-14T13:00:00Z')
+  const history = wrappedHistory(testTime.getUTCFullYear())
+  await page.addInitScript(({ account, trackKey, metadata, now }) => {
     localStorage.setItem('sb-mixstream-test-auth-token', JSON.stringify({
       access_token: 'fixture', refresh_token: 'fixture-refresh', token_type: 'bearer',
-      expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600,
+      expires_at: Math.floor(now / 1000) + 3600, expires_in: 3600,
       user: { id: account, email: 'test@example.invalid', aud: 'authenticated' },
     }))
     localStorage.setItem('mixstream.track-details.v1.' + account, JSON.stringify({
-      [trackKey]: { value: metadata, savedAt: Date.now() },
+      [trackKey]: { value: metadata, savedAt: now },
     }))
 
     const NativeAudio = window.Audio
@@ -27,7 +28,7 @@ test('Wrapped starts automatically and pauses for sharing or when the visitor pa
         }
       }
     }
-  }, { account, trackKey: history.trackKey, metadata: history.metadata })
+  }, { account, trackKey: history.trackKey, metadata: history.metadata, now: testTime.getTime() })
   await page.route(api + '/**', async route => {
     const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' }
     const request = route.request()
@@ -41,7 +42,7 @@ test('Wrapped starts automatically and pauses for sharing or when the visitor pa
       default: await route.abort()
     }
   })
-  await page.clock.install({ time: new Date('2026-07-14T13:00:00Z') })
+  await page.clock.install({ time: testTime })
   await page.goto('/?view=stats')
   await page.getByRole('button', { name: 'Odkryj swój Wrapped', exact: true }).click()
   const story = page.getByRole('dialog')
